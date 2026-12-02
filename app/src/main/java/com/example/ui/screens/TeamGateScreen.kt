@@ -74,6 +74,7 @@ fun TeamGateScreen(viewModel: StockViewModel) {
     val currentUserEmail by viewModel.currentUserEmail.collectAsState()
     val pendingJoinCode by viewModel.pendingJoinCode.collectAsState()
     val teamLoading by viewModel.teamLoading.collectAsState()
+    val teamSyncError by viewModel.teamSyncError.collectAsState()
 
     var mode by remember {
         mutableStateOf(
@@ -185,7 +186,41 @@ fun TeamGateScreen(viewModel: StockViewModel) {
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
+
+                AnimatedVisibility(visible = !teamSyncError.isNullOrBlank()) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ext.warning.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, ext.warning.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("team_sync_error_banner")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = teamSyncError.orEmpty(),
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                AstryxButton(
+                                    text = if (teamLoading) "Syncing…" else "Retry Sync Existing Team",
+                                    variant = AstryxButtonVariant.Secondary,
+                                    size = AstryxButtonSize.Sm,
+                                    enabled = !teamLoading,
+                                    onClick = { viewModel.retrySyncTeams() },
+                                    modifier = Modifier.testTag("team_retry_sync_button")
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                    }
+                }
 
                 Box(
                     modifier = Modifier
@@ -338,6 +373,23 @@ fun TeamGateScreen(viewModel: StockViewModel) {
                             .testTag("team_invite_code_input")
                     )
 
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    AstryxButton(
+                        text = "Use Legacy Store Code (HS-LEGACY)",
+                        leadingIcon = Icons.Default.Key,
+                        variant = AstryxButtonVariant.Secondary,
+                        size = AstryxButtonSize.Sm,
+                        enabled = !teamLoading,
+                        onClick = {
+                            inviteCode = "HS-LEGACY"
+                            errorMessage = ""
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("team_use_legacy_code_button")
+                    )
+
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Surface(
@@ -347,7 +399,7 @@ fun TeamGateScreen(viewModel: StockViewModel) {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Joining a team connects you only to that shop's inventory, invoices, and khata records.",
+                            text = "Joining a team connects you only to that shop's inventory, invoices, and khata records. Pre-migration Hardware Depot stores use HS-LEGACY.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(12.dp)

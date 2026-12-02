@@ -327,4 +327,94 @@ class TeamMultiTenantTest {
         assertNull(vm.pendingJoinCode.value)
         assertEquals("HS-XYZ789", JSONObject(capturedJoinPayload).getString("p_invite_code"))
     }
+
+    @Test
+    fun `missing schema cache rpc maps PGRST202 cleanly and retry sync recovers legacy team`() {
+        val rawSchemaCacheErr =
+            """{"code":"PGRST202","details":"Searched for the function public.join_team_by_code with parameter p_invite_code","hint":null,"message":"Could not find the function public.join_team_by_code(p_invite_code) in the schema cache"}"""
+        val friendly = AuthManager.friendlySupabaseError(rawSchemaCacheErr, 404)
+        assertTrue(friendly.contains("supabase_security_rls.sql"))
+
+        AuthManager.seedTestSessionForTest(app, "legacy@shop.com", isAdmin = false, teamId = null)
+        val vm = StockViewModel(app)
+        var returnTeams = false
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url.contains("/auth/v1/user") -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{"email":"legacy@shop.com","app_metadata":{}}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                    url.contains("/rest/v1/rpc/get_my_teams") && !returnTeams -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body(rawSchemaCacheErr.toResponseBody("application/json".toMediaType()))
+                        .build()
+                    url.contains("/rest/v1/rpc/get_my_teams") && returnTeams -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""[{"team_id":"default-store-team","team_name":"Hardware Depot","invite_code":"HS-LEGACY","role":"admin","is_admin":true}]""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                    url.contains("/rest/v1/rpc/get_team_members") -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""[{"user_email":"legacy@shop.com","role":"admin","is_admin":true}]""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                    else -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("[]".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        vm.authManager.supabaseConfigOverrideForTests = "https://mock.supabase.co" to "anon-key"
+        vm.authManager.httpClient = mockHttp
+
+        composeRule.setContent {
+            StockManagerTheme(darkTheme = false) {
+                TeamGateScreen(viewModel = vm)
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Verify Use Legacy Store Code button is present on Join tab
+        composeRule.onNodeWithTag("team_tab_join").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("team_use_legacy_code_button").performScrollTo().assertIsDisplayed()
+
+        // Simulate initial failed team sync -> error banner appears
+        vm.retrySyncTeams()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            !vm.teamSyncError.value.isNullOrBlank()
+        }
+        composeRule.onNodeWithTag("team_sync_error_banner").performScrollTo().assertIsDisplayed()
+
+        // After SQL migration runs, tapping Retry Sync Existing Team recovers default-store-team
+        returnTeams = true
+        composeRule.onNodeWithTag("team_retry_sync_button").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            vm.activeTeam.value?.id == "default-store-team"
+        }
+        assertEquals("Hardware Depot", vm.activeTeam.value?.name)
+        assertTrue(vm.isAdmin.value)
+        assertNull(vm.teamSyncError.value)
+    }
 }

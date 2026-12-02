@@ -10,8 +10,6 @@
 -- any existing store records under `'default-store-team'`.
 -- =============================================================================
 
-BEGIN;
-
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- -----------------------------------------------------------------------------
@@ -147,12 +145,20 @@ BEGIN
     END LOOP;
 END $$;
 
--- Migrate existing pre-team users (already in app_users before multi-team migration)
--- into `'default-store-team'` ONLY if `team_members` is currently empty so existing
--- shops retain access, while new signups start with ZERO teams!
+-- Migrate existing pre-team users (from app_users and any pre-existing auth.users)
+-- into `'default-store-team'` ONLY while `'default-store-team'` has zero members
+-- so existing shops retain access, while subsequent new signups start with ZERO teams!
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM public.team_members) THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM public.team_members WHERE team_id = 'default-store-team'
+    ) THEN
+        INSERT INTO public.app_users (email, is_admin)
+        SELECT DISTINCT lower(trim(au.email)), false
+        FROM auth.users au
+        WHERE au.email IS NOT NULL AND trim(au.email) <> ''
+        ON CONFLICT (email) DO NOTHING;
+
         INSERT INTO public.team_members (team_id, user_email, role, is_admin, status)
         SELECT
             'default-store-team',
@@ -202,7 +208,7 @@ DECLARE
 BEGIN
     LOOP
         v_attempt := v_attempt + 1;
-        v_bytes := gen_random_bytes(6);
+        v_bytes := decode(replace(gen_random_uuid()::text, '-', ''), 'hex');
         v_code := 'HS-';
         FOR v_idx IN 0..5 LOOP
             v_code := v_code || substr(v_chars, (get_byte(v_bytes, v_idx) % length(v_chars)) + 1, 1);
@@ -1016,4 +1022,5 @@ BEGIN
     END IF;
 END $$;
 
-COMMIT;
+-- Force PostgREST to immediately pick up the new RPCs and columns
+NOTIFY pgrst, 'reload schema';

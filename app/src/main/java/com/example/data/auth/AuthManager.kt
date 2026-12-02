@@ -205,6 +205,8 @@ class AuthManager(context: Context) {
             return when {
                 extracted.contains("email not confirmed", ignoreCase = true) ->
                     "Your email is not verified yet. Open your inbox and tap the confirmation link first."
+                rawBody.contains("PGRST202") || extracted.contains("in the schema cache", ignoreCase = true) ->
+                    "Backend SQL migration needed: run supabase_security_rls.sql in Supabase SQL Editor, then try again."
                 else -> extracted
             }
         }
@@ -297,6 +299,9 @@ class AuthManager(context: Context) {
 
     private val _teamLoading = MutableStateFlow(false)
     val teamLoading: StateFlow<Boolean> = _teamLoading.asStateFlow()
+
+    private val _teamSyncError = MutableStateFlow<String?>(null)
+    val teamSyncError: StateFlow<String?> = _teamSyncError.asStateFlow()
 
     private val _isAdmin = MutableStateFlow(
         if (initialAuthed) {
@@ -993,6 +998,9 @@ class AuthManager(context: Context) {
         }
         _userTeams.value = cleanTeams
         _activeTeam.value = active
+        if (active != null) {
+            _teamSyncError.value = null
+        }
     }
 
     private fun clearAllTeamState() {
@@ -1003,6 +1011,7 @@ class AuthManager(context: Context) {
         tokenStore.removeEncryptedKey(KEY_ENC_ACTIVE_TEAM_ROLE)
         _userTeams.value = emptyList()
         _activeTeam.value = null
+        _teamSyncError.value = null
     }
 
     fun handleTeamJoinDeepLink(uri: Uri?): Boolean {
@@ -1560,28 +1569,56 @@ class AuthManager(context: Context) {
         }
     }
 
-    private fun fetchMyTeamsBlocking(overrideToken: String? = null): List<TeamInfo>? {
-        if (!isSupabaseConfigured()) return null
-        val authHeader = requireActiveTokenHeader(overrideToken) ?: return null
-        return try {
-            val baseUrl = resolvedSupabaseBaseUrl()
-            val apiKey = resolvedSupabaseApiKey()
-            val req = Request.Builder()
-                .url("$baseUrl/rest/v1/rpc/get_my_teams")
-                .addHeader("apikey", apiKey)
-                .addHeader("Authorization", authHeader)
-                .addHeader("Content-Type", "application/json")
-                .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val body = resp.body?.string().orEmpty()
-                parseTeamsJson(body)
+    private fun fetchMyTeamsWithResult(overrideToken: String? = null): Pair<List<TeamInfo>?, String?> {
+        if (!isSupabaseConfigured()) return null to null
+        var activeToken = overrideToken?.trim()?.takeIf { it.isNotBlank() } ?: activeAccessToken()
+        var authHeader = requireActiveTokenHeader(activeToken) ?: return null to "Session expired. Please sign in again."
+        val baseUrl = resolvedSupabaseBaseUrl()
+        val apiKey = resolvedSupabaseApiKey()
+
+        fun executeOnce(header: String): Triple<Int, String, Exception?> {
+            return try {
+                val req = Request.Builder()
+                    .url("$baseUrl/rest/v1/rpc/get_my_teams")
+                    .addHeader("apikey", apiKey)
+                    .addHeader("Authorization", header)
+                    .addHeader("Content-Type", "application/json")
+                    .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    Triple(resp.code, resp.body?.string().orEmpty(), null)
+                }
+            } catch (e: Exception) {
+                Triple(-1, "", e)
             }
-        } catch (_: Exception) {
-            null
         }
+
+        var (code, body, err) = executeOnce(authHeader)
+        if (code == 401 && overrideToken.isNullOrBlank() && refreshSessionBlocking(failedAccessToken = activeToken)) {
+            activeToken = activeAccessToken()
+            authHeader = requireActiveTokenHeader(activeToken) ?: return null to "Session expired. Please sign in again."
+            val retried = executeOnce(authHeader)
+            code = retried.first
+            body = retried.second
+            err = retried.third
+        }
+
+        if (err != null) {
+            return null to "Could not reach server to sync teams: ${err.message ?: "Network error"}"
+        }
+        if (code in 200..299) {
+            return parseTeamsJson(body) to null
+        }
+        val friendly = if (code == 404 || body.contains("PGRST202") || body.contains("get_my_teams")) {
+            "Backend SQL migration pending: run supabase_security_rls.sql in Supabase SQL Editor, then tap Retry Sync."
+        } else {
+            "Could not load teams (${friendlySupabaseError(body, code)}). Tap Retry Sync."
+        }
+        return null to friendly
     }
+
+    private fun fetchMyTeamsBlocking(overrideToken: String? = null): List<TeamInfo>? =
+        fetchMyTeamsWithResult(overrideToken).first
 
     private fun fetchTeamMembersBlocking(teamId: String, overrideToken: String? = null): List<UserAccount>? {
         if (!isSupabaseConfigured() || teamId.isBlank()) return null
@@ -2132,118 +2169,154 @@ class AuthManager(context: Context) {
         }
     }
 
+    fun retrySyncTeams(onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        _teamSyncError.value = null
+        refreshCurrentUserRole {
+            val team = _activeTeam.value
+            val err = _teamSyncError.value
+            if (team != null) {
+                onResult(true, "Synced team \"${team.name}\"")
+            } else {
+                onResult(false, err ?: "No existing team linked to this account yet. Create a new team or join with code HS-LEGACY.")
+            }
+        }
+    }
+
     fun refreshCurrentUserRole(onComplete: ((Boolean) -> Unit)? = null) {
         val activeEmail = _currentUserEmail.value?.trim()?.lowercase()
         if (activeEmail.isNullOrBlank()) {
             onComplete?.invoke(false)
             return
         }
+        val showSyncSpinner = _activeTeam.value == null && isSupabaseConfigured()
+        if (showSyncSpinner) {
+            _teamLoading.value = true
+        }
         CoroutineScope(Dispatchers.IO).launch {
-            var metadataAdmin = false
-            var token = activeAccessToken()
-            var sessionRevoked = false
+            try {
+                var metadataAdmin = false
+                var token = activeAccessToken()
+                var sessionRevoked = false
 
-            if (isSupabaseConfigured()) {
-                ensureValidSessionBlocking()
-                token = activeAccessToken()
-            }
-
-            if (isSupabaseConfigured() && token.isNotBlank()) {
-                val baseUrl = resolvedSupabaseBaseUrl()
-                val apiKey = resolvedSupabaseApiKey()
-
-                fun fetchUserInfo(bearer: String): Pair<Int, JSONObject?> {
-                    return try {
-                        val req = Request.Builder()
-                            .url("$baseUrl/auth/v1/user")
-                            .addHeader("apikey", apiKey)
-                            .addHeader("Authorization", "Bearer $bearer")
-                            .get()
-                            .build()
-                        httpClient.newCall(req).execute().use { resp ->
-                            val code = resp.code
-                            val body = if (resp.isSuccessful) {
-                                try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { null }
-                            } else {
-                                null
-                            }
-                            code to body
-                        }
-                    } catch (_: Exception) {
-                        -1 to null
-                    }
-                }
-
-                var (statusCode, userObj) = fetchUserInfo(token)
-                var refreshSucceeded = false
-                if (statusCode == 401 && refreshSessionBlocking(failedAccessToken = token)) {
-                    refreshSucceeded = true
+                if (isSupabaseConfigured()) {
+                    ensureValidSessionBlocking()
                     token = activeAccessToken()
-                    if (token.isNotBlank()) {
-                        val retried = fetchUserInfo(token)
-                        statusCode = retried.first
-                        userObj = retried.second
+                }
+
+                if (isSupabaseConfigured() && token.isNotBlank()) {
+                    val baseUrl = resolvedSupabaseBaseUrl()
+                    val apiKey = resolvedSupabaseApiKey()
+
+                    fun fetchUserInfo(bearer: String): Pair<Int, JSONObject?> {
+                        return try {
+                            val req = Request.Builder()
+                                .url("$baseUrl/auth/v1/user")
+                                .addHeader("apikey", apiKey)
+                                .addHeader("Authorization", "Bearer $bearer")
+                                .get()
+                                .build()
+                            httpClient.newCall(req).execute().use { resp ->
+                                val code = resp.code
+                                val body = if (resp.isSuccessful) {
+                                    try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { null }
+                                } else {
+                                    null
+                                }
+                                code to body
+                            }
+                        } catch (_: Exception) {
+                            -1 to null
+                        }
+                    }
+
+                    var (statusCode, userObj) = fetchUserInfo(token)
+                    var refreshSucceeded = false
+                    if (statusCode == 401 && refreshSessionBlocking(failedAccessToken = token)) {
+                        refreshSucceeded = true
+                        token = activeAccessToken()
+                        if (token.isNotBlank()) {
+                            val retried = fetchUserInfo(token)
+                            statusCode = retried.first
+                            userObj = retried.second
+                        }
+                    }
+
+                    when {
+                        statusCode in 200..299 -> {
+                            metadataAdmin = isMetadataAdmin(userObj)
+                        }
+                        statusCode == 403 || statusCode == 404 -> {
+                            sessionRevoked = true
+                        }
+                        statusCode == 401 && refreshSucceeded -> {
+                            sessionRevoked = true
+                        }
                     }
                 }
 
-                when {
-                    statusCode in 200..299 -> {
-                        metadataAdmin = isMetadataAdmin(userObj)
+                if (sessionRevoked) {
+                    forceSessionExpiredSignOut("Your session expired or this account is no longer active. Please sign in again.")
+                    withContext(Dispatchers.Main) {
+                        if (showSyncSpinner) _teamLoading.value = false
+                        onComplete?.invoke(false)
                     }
-                    statusCode == 403 || statusCode == 404 -> {
-                        sessionRevoked = true
-                    }
-                    statusCode == 401 && refreshSucceeded -> {
-                        sessionRevoked = true
-                    }
+                    return@launch
                 }
-            }
 
-            if (sessionRevoked) {
-                forceSessionExpiredSignOut("Your session expired or this account is no longer active. Please sign in again.")
-                withContext(Dispatchers.Main) {
-                    onComplete?.invoke(false)
-                }
-                return@launch
-            }
-
-            val remoteTeams = if (isSupabaseConfigured()) fetchMyTeamsBlocking(token) else null
-            val currentActiveId = _activeTeam.value?.id
-            val resolvedTeam = when {
-                remoteTeams != null && currentActiveId != null ->
-                    remoteTeams.find { it.id == currentActiveId } ?: remoteTeams.firstOrNull()
-                remoteTeams != null -> remoteTeams.firstOrNull()
-                else -> _activeTeam.value
-            }
-
-            val remoteUsers = when {
-                resolvedTeam != null && isSupabaseConfigured() ->
-                    fetchTeamMembersBlocking(resolvedTeam.id, token) ?: fetchRemoteAppUsersBlocking(token)
-                isSupabaseConfigured() && resolvedTeam == null -> emptyList()
-                else -> null
-            }
-
-            withContext(Dispatchers.Main) {
-                if (remoteTeams != null) {
-                    val previousTeamId = _activeTeam.value?.id
-                    persistTeamState(remoteTeams, resolvedTeam)
-                    if (previousTeamId != resolvedTeam?.id) {
-                        onTeamChangedListener?.invoke(resolvedTeam)
-                    }
-                }
-                if (remoteUsers != null) {
-                    saveUsersLocally(remoteUsers)
-                    val matched = remoteUsers.find { it.email.equals(activeEmail, ignoreCase = true) }
-                    val resolvedAdmin = (resolvedTeam?.isAdmin == true) || (matched?.isAdmin == true) || metadataAdmin
-                    _isAdmin.value = resolvedAdmin
-                    tokenStore.saveEncryptedBoolean(KEY_ENC_ADMIN, resolvedAdmin)
-                    onComplete?.invoke(resolvedAdmin)
+                val (remoteTeams, teamsError) = if (isSupabaseConfigured()) {
+                    fetchMyTeamsWithResult(token)
                 } else {
-                    val localMatched = _registeredUsers.value.find { it.email.equals(activeEmail, ignoreCase = true) }
-                    val resolvedAdmin = (resolvedTeam?.isAdmin == true) || (localMatched?.isAdmin == true) || metadataAdmin
-                    _isAdmin.value = resolvedAdmin
-                    tokenStore.saveEncryptedBoolean(KEY_ENC_ADMIN, resolvedAdmin)
-                    onComplete?.invoke(resolvedAdmin)
+                    null to null
+                }
+                val currentActiveId = _activeTeam.value?.id
+                val resolvedTeam = when {
+                    remoteTeams != null && currentActiveId != null ->
+                        remoteTeams.find { it.id == currentActiveId } ?: remoteTeams.firstOrNull()
+                    remoteTeams != null -> remoteTeams.firstOrNull()
+                    else -> _activeTeam.value
+                }
+
+                val remoteUsers = when {
+                    resolvedTeam != null && isSupabaseConfigured() ->
+                        fetchTeamMembersBlocking(resolvedTeam.id, token) ?: fetchRemoteAppUsersBlocking(token)
+                    isSupabaseConfigured() && resolvedTeam == null -> emptyList()
+                    else -> null
+                }
+
+                withContext(Dispatchers.Main) {
+                    if (showSyncSpinner) {
+                        _teamLoading.value = false
+                    }
+                    _teamSyncError.value = teamsError
+                    if (remoteTeams != null) {
+                        val previousTeamId = _activeTeam.value?.id
+                        persistTeamState(remoteTeams, resolvedTeam)
+                        if (previousTeamId != resolvedTeam?.id) {
+                            onTeamChangedListener?.invoke(resolvedTeam)
+                        }
+                    }
+                    if (remoteUsers != null) {
+                        saveUsersLocally(remoteUsers)
+                        val matched = remoteUsers.find { it.email.equals(activeEmail, ignoreCase = true) }
+                        val resolvedAdmin = (resolvedTeam?.isAdmin == true) || (matched?.isAdmin == true) || metadataAdmin
+                        _isAdmin.value = resolvedAdmin
+                        tokenStore.saveEncryptedBoolean(KEY_ENC_ADMIN, resolvedAdmin)
+                        onComplete?.invoke(resolvedAdmin)
+                    } else {
+                        val localMatched = _registeredUsers.value.find { it.email.equals(activeEmail, ignoreCase = true) }
+                        val resolvedAdmin = (resolvedTeam?.isAdmin == true) || (localMatched?.isAdmin == true) || metadataAdmin
+                        _isAdmin.value = resolvedAdmin
+                        tokenStore.saveEncryptedBoolean(KEY_ENC_ADMIN, resolvedAdmin)
+                        onComplete?.invoke(resolvedAdmin)
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    if (showSyncSpinner) {
+                        _teamLoading.value = false
+                    }
+                    _teamSyncError.value = "Could not sync teams: ${e.message ?: "Network error"}"
+                    onComplete?.invoke(_isAdmin.value)
                 }
             }
         }

@@ -311,6 +311,7 @@ class StockViewModel(application: Application) : AndroidViewModel(application) {
     val userTeams: StateFlow<List<com.example.data.auth.TeamInfo>> = authManager.userTeams
     val pendingJoinCode: StateFlow<String?> = authManager.pendingJoinCode
     val teamLoading: StateFlow<Boolean> = authManager.teamLoading
+    val teamSyncError: StateFlow<String?> = authManager.teamSyncError
 
     val effectiveStoreTitle: StateFlow<String> = combine(storeIdentity, activeTeam) { identity, team ->
         identity.storeName.ifBlank { team?.name?.takeIf { it.isNotBlank() } ?: "S.A. HARDWARE" }
@@ -618,6 +619,13 @@ class StockViewModel(application: Application) : AndroidViewModel(application) {
 
     fun joinTeam(inviteCode: String, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
         authManager.joinTeamByCode(inviteCode) { ok, msg ->
+            if (!msg.isNullOrBlank()) showToast(msg)
+            onResult(ok, msg)
+        }
+    }
+
+    fun retrySyncTeams(onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        authManager.retrySyncTeams { ok, msg ->
             if (!msg.isNullOrBlank()) showToast(msg)
             onResult(ok, msg)
         }
