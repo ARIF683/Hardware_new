@@ -2,7 +2,9 @@ package com.example.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -13,6 +15,27 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+/**
+ * Astryx-inspired unified radius, border, and spacing tokens for native Jetpack Compose.
+ */
+object AstryxTokens {
+    val RadiusInner: Dp = 6.dp
+    val RadiusElement: Dp = 10.dp
+    val RadiusContainer: Dp = 14.dp
+    val RadiusPage: Dp = 20.dp
+    val BorderWidth: Dp = 1.dp
+}
+
+val AstryxShapes = Shapes(
+    extraSmall = RoundedCornerShape(AstryxTokens.RadiusInner),
+    small = RoundedCornerShape(AstryxTokens.RadiusElement),
+    medium = RoundedCornerShape(AstryxTokens.RadiusContainer),
+    large = RoundedCornerShape(18.dp),
+    extraLarge = RoundedCornerShape(AstryxTokens.RadiusPage)
+)
 
 @Immutable
 data class ExtendedColors(
@@ -23,7 +46,17 @@ data class ExtendedColors(
     val info: Color = InfoBlue,
     val purple: Color = AccentPurple,
     val heroBannerStart: Color = Color(0xFF131B2B),
-    val heroBannerEnd: Color = Color(0xFF1E2638)
+    val heroBannerEnd: Color = Color(0xFF1E2638),
+    val borderSubtle: Color = LightBorder,
+    val borderEmphasized: Color = Color(0xFFCBD5E1),
+    val surfaceElevated: Color = LightSurface,
+    val surfaceMuted: Color = LightCard,
+    val secondaryTintBg: Color = Color(0x0F0F172A),
+    val ghostPressedBg: Color = Color(0x0A0F172A),
+    val positiveContainer: Color = SuccessGreen.copy(alpha = 0.12f),
+    val warningContainer: Color = WarningAmber.copy(alpha = 0.14f),
+    val dangerContainer: Color = DangerRed.copy(alpha = 0.12f),
+    val infoContainer: Color = InfoBlue.copy(alpha = 0.12f)
 )
 
 val LocalExtendedColors = staticCompositionLocalOf { ExtendedColors() }
@@ -126,7 +159,17 @@ fun StockManagerTheme(
             warning = WarningAmber,
             danger = DangerRed,
             info = InfoBlueBright,
-            purple = AccentPurple
+            purple = AccentPurple,
+            borderSubtle = DarkBorder,
+            borderEmphasized = Color(0xFF3A4252),
+            surfaceElevated = Color(0xFF1A1E26),
+            surfaceMuted = DarkCard,
+            secondaryTintBg = Color(0x17FFFFFF),
+            ghostPressedBg = Color(0x12FFFFFF),
+            positiveContainer = SuccessGreenBright.copy(alpha = 0.18f),
+            warningContainer = WarningAmber.copy(alpha = 0.18f),
+            dangerContainer = DangerRed.copy(alpha = 0.18f),
+            infoContainer = InfoBlueBright.copy(alpha = 0.18f)
         )
     } else {
         ExtendedColors(
@@ -135,16 +178,26 @@ fun StockManagerTheme(
             warning = WarningAmber,
             danger = DangerRed,
             info = InfoBlue,
-            purple = AccentPurple
+            purple = AccentPurple,
+            borderSubtle = LightBorder,
+            borderEmphasized = Color(0xFFCBD5E1),
+            surfaceElevated = LightSurface,
+            surfaceMuted = LightCard,
+            secondaryTintBg = Color(0x0D0F172A),
+            ghostPressedBg = Color(0x080F172A),
+            positiveContainer = SuccessGreen.copy(alpha = 0.12f),
+            warningContainer = WarningAmber.copy(alpha = 0.14f),
+            dangerContainer = DangerRed.copy(alpha = 0.12f),
+            infoContainer = InfoBlue.copy(alpha = 0.12f)
         )
     }
 
     CompositionLocalProvider(LocalExtendedColors provides extendedColors) {
         MaterialTheme(
             colorScheme = colorScheme,
+            shapes = AstryxShapes,
             typography = Typography,
             content = content
         )
     }
 }
-

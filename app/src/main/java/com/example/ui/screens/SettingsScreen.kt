@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
@@ -40,15 +41,18 @@ import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CurrencyRupee
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SupportAgent
@@ -70,6 +74,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -93,9 +98,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,14 +110,20 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.pm.PackageInfoCompat
 import coil.compose.AsyncImage
 import com.example.BuildConfig
+import com.example.data.auth.AuthManager
 import com.example.data.model.Item
 import com.example.data.remote.UpdateStatus
 import com.example.ui.NavigationTab
 import com.example.ui.StockViewModel
 import com.example.ui.components.AdminUserManagementDialog
+import com.example.ui.components.AstryxButton
+import com.example.ui.components.AstryxButtonSize
+import com.example.ui.components.AstryxButtonVariant
+import com.example.ui.components.AstryxCard
 import com.example.ui.components.ChangeEmailDialog
 import com.example.ui.components.DeleteAccountOtpDialog
 import com.example.ui.components.InputPromptDialog
+import com.example.ui.components.SettingsTeamWorkspaceDialog
 import com.example.ui.components.SimpleConfirmDialog
 import com.example.ui.theme.LocalExtendedColors
 import com.example.util.DateTimeHelper
@@ -126,6 +139,7 @@ import java.util.Locale
 @Composable
 fun SettingsScreen(viewModel: StockViewModel) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val ext = LocalExtendedColors.current
 
@@ -134,6 +148,9 @@ fun SettingsScreen(viewModel: StockViewModel) {
     val pendingCount by viewModel.pendingQueueCount.collectAsState()
     val isAdmin by viewModel.isAdmin.collectAsState()
     val currentUserEmail by viewModel.currentUserEmail.collectAsState()
+    val activeTeam by viewModel.activeTeam.collectAsState()
+    val userTeams by viewModel.userTeams.collectAsState()
+    val teamLoading by viewModel.teamLoading.collectAsState()
     val allItems by viewModel.allItems.collectAsState()
     val festivalStudioConfig by viewModel.festivalStudioConfig.collectAsState()
     val activeFestivals by viewModel.activeFestivals.collectAsState()
@@ -174,6 +191,7 @@ fun SettingsScreen(viewModel: StockViewModel) {
     var showSupportDialog by remember { mutableStateOf(false) }
     var showFestivalStudioDialog by remember { mutableStateOf(false) }
     var showAdminUserManagementDialog by remember { mutableStateOf(false) }
+    var showTeamManageDialog by remember { mutableStateOf(false) }
 
     androidx.compose.runtime.LaunchedEffect(isAdmin) {
         if (!isAdmin) {
@@ -728,6 +746,139 @@ fun SettingsScreen(viewModel: StockViewModel) {
                             }
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Team Workspace & Invite Card (inside item 1)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_team_hero_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Groups,
+                                    contentDescription = "Active Team",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = activeTeam?.name ?: "No Active Team",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val codeLabel = activeTeam?.inviteCode?.takeIf { it.isNotBlank() }
+                                    Text(
+                                        text = if (codeLabel != null) "INVITE: $codeLabel" else "Create or Join Team",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                val currentCode = activeTeam?.inviteCode.orEmpty()
+                                if (currentCode.isNotBlank()) {
+                                    IconButton(
+                                        onClick = {
+                                            clipboardManager.setText(AnnotatedString(currentCode))
+                                            viewModel.showToast("Invite code $currentCode copied")
+                                        },
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .testTag("settings_copy_invite_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.ContentCopy,
+                                            contentDescription = "Copy Invite Code",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val link = AuthManager.buildJoinLink(currentCode)
+                                            val teamTitle = activeTeam?.name ?: "Stock Team"
+                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(
+                                                    Intent.EXTRA_TEXT,
+                                                    "Join \"$teamTitle\" on Stock:\nInvite Code: $currentCode\nLink: $link"
+                                                )
+                                            }
+                                            context.startActivity(Intent.createChooser(sendIntent, "Share Team Invite"))
+                                        },
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .testTag("settings_share_invite_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Share,
+                                            contentDescription = "Share Team Invite",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    if (isAdmin) {
+                                        IconButton(
+                                            enabled = !teamLoading,
+                                            onClick = { viewModel.regenerateTeamInviteCode() },
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .testTag("settings_regen_invite_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Refresh,
+                                                contentDescription = "Regenerate Invite Code",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showTeamManageDialog = true }
+                                        .testTag("settings_switch_team_button")
+                                ) {
+                                    Text(
+                                        text = if (userTeams.size > 1) "Switch (${userTeams.size})" else "Teams",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1069,6 +1220,24 @@ fun SettingsScreen(viewModel: StockViewModel) {
                                 modifier = Modifier.size(16.dp)
                             )
                         }
+                    }
+                )
+                SettingsRowDivider()
+                SettingsItemRow(
+                    icon = Icons.Filled.Groups,
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    title = "Team Workspace & Access",
+                    subtitle = activeTeam?.let { "${it.name} • ${userTeams.size} Workspace(s)" }
+                        ?: "Create or join a team workspace",
+                    onClick = { showTeamManageDialog = true },
+                    testTag = "settings_team_workspace_row",
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Manage Teams",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 )
 
@@ -1444,107 +1613,46 @@ fun SettingsScreen(viewModel: StockViewModel) {
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // Operational Diagnostics Support Button
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                AstryxButton(
+                    text = "Diagnostics & Support Line",
+                    leadingIcon = Icons.Filled.SupportAgent,
+                    variant = AstryxButtonVariant.Secondary,
+                    size = AstryxButtonSize.Lg,
+                    onClick = { showSupportDialog = true },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { showSupportDialog = true }
                         .testTag("settings_support_button")
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.SupportAgent,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Diagnostics & Support Line",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
+                )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
                 // Sign Out from Depot Terminal Button
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = ext.danger.copy(alpha = if (ext.isDark) 0.14f else 0.08f),
-                    border = BorderStroke(1.dp, ext.danger.copy(alpha = 0.45f)),
+                AstryxButton(
+                    text = "Sign Out from Depot Terminal",
+                    leadingIcon = Icons.AutoMirrored.Filled.Logout,
+                    variant = AstryxButtonVariant.Destructive,
+                    destructiveSoft = true,
+                    size = AstryxButtonSize.Lg,
+                    onClick = { showLogoutDialog = true },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { showLogoutDialog = true }
                         .testTag("settings_signout_button")
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Logout,
-                            contentDescription = null,
-                            tint = ext.danger,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Sign Out from Depot Terminal",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = ext.danger
-                        )
-                    }
-                }
+                )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
                 // Permanently Delete Account (OTP Verified)
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.Transparent,
-                    border = BorderStroke(1.dp, ext.danger.copy(alpha = 0.55f)),
+                AstryxButton(
+                    text = "Delete Account (OTP Verified)",
+                    leadingIcon = Icons.Filled.DeleteForever,
+                    variant = AstryxButtonVariant.Destructive,
+                    destructiveSoft = false,
+                    size = AstryxButtonSize.Lg,
+                    onClick = { showDeleteAccountDialog = true },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { showDeleteAccountDialog = true }
                         .testTag("settings_delete_account_button")
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteForever,
-                            contentDescription = null,
-                            tint = ext.danger,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Delete Account (OTP Verified)",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ext.danger
-                        )
-                    }
-                }
+                )
             }
         }
     }
@@ -1821,6 +1929,13 @@ fun SettingsScreen(viewModel: StockViewModel) {
         ColorMachineTintDialog(
             viewModel = viewModel,
             onDismiss = { showColorMachineDialog = false }
+        )
+    }
+
+    if (showTeamManageDialog) {
+        SettingsTeamWorkspaceDialog(
+            viewModel = viewModel,
+            onDismiss = { showTeamManageDialog = false }
         )
     }
 }

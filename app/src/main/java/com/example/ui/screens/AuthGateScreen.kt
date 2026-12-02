@@ -69,9 +69,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.auth.AuthManager
 import com.example.ui.StockViewModel
+import com.example.ui.components.AstryxButton
+import com.example.ui.components.AstryxButtonSize
+import com.example.ui.components.AstryxButtonVariant
+import com.example.ui.components.AstryxCard
 import com.example.ui.components.OTP_CODE_LENGTH
 import com.example.ui.components.OtpCodeBoxesInput
 import com.example.ui.components.OtpCountdownBanner
+import com.example.ui.theme.AstryxTokens
 import com.example.ui.theme.LocalExtendedColors
 
 enum class AuthMode { SIGN_IN, CREATE_ACCOUNT }
@@ -196,19 +201,18 @@ fun AuthGateScreen(viewModel: StockViewModel) {
             .padding(16.dp),
         contentAlignment = Alignment.Center
     ) {
-        Card(
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        AstryxCard(
+            shape = RoundedCornerShape(AstryxTokens.RadiusPage),
+            containerColor = ext.surfaceElevated,
+            borderColor = ext.borderEmphasized,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 440.dp)
                 .testTag("auth_gate_card")
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
@@ -365,32 +369,21 @@ fun AuthGateScreen(viewModel: StockViewModel) {
                     if (!resetOtpSent) {
                         Spacer(modifier = Modifier.height(16.dp))
 
-                        Button(
+                        AstryxButton(
+                            text = when {
+                                isLocked -> "Locked (${lockRemaining}s)"
+                                resendCooldown > 0 -> "Send Reset OTP (${resendCooldown}s)"
+                                else -> "Send Reset OTP"
+                            },
                             onClick = { sendResetOtp() },
-                            enabled = !isChecking && !isLocked && resendCooldown <= 0,
-                            shape = RoundedCornerShape(12.dp),
+                            variant = AstryxButtonVariant.Primary,
+                            size = AstryxButtonSize.Lg,
+                            enabled = !isLocked && resendCooldown <= 0,
+                            loading = isChecking,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
                                 .testTag("auth_send_reset_otp_button")
-                        ) {
-                            if (isChecking) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                            }
-                            Text(
-                                text = when {
-                                    isLocked -> "Locked (${lockRemaining}s)"
-                                    resendCooldown > 0 -> "Send Reset OTP (${resendCooldown}s)"
-                                    else -> "Send Reset OTP"
-                                },
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        )
                     } else {
                         Spacer(modifier = Modifier.height(12.dp))
 
@@ -451,55 +444,43 @@ fun AuthGateScreen(viewModel: StockViewModel) {
 
                         Spacer(modifier = Modifier.height(16.dp))
 
-                        Button(
+                        AstryxButton(
+                            text = if (isLocked) "Locked (${lockRemaining}s)" else "Verify OTP & Reset Password",
                             onClick = { submitResetPassword() },
-                            enabled = !isChecking && !isLocked,
-                            shape = RoundedCornerShape(12.dp),
+                            variant = AstryxButtonVariant.Primary,
+                            size = AstryxButtonSize.Lg,
+                            enabled = !isLocked,
+                            loading = isChecking,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
                                 .testTag("auth_confirm_reset_button")
-                        ) {
-                            if (isChecking) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                            }
-                            Text(
-                                text = if (isLocked) "Locked (${lockRemaining}s)" else "Verify OTP & Reset Password",
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        )
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        OutlinedButton(
+                        AstryxButton(
+                            text = when {
+                                isLocked -> "Locked (${lockRemaining}s)"
+                                resendCooldown > 0 -> "Resend in ${resendCooldown}s"
+                                else -> "Resend Reset OTP"
+                            },
                             onClick = { sendResetOtp() },
+                            variant = AstryxButtonVariant.Secondary,
+                            size = AstryxButtonSize.Md,
+                            leadingIcon = Icons.Default.Refresh,
                             enabled = !isChecking && !isLocked && resendCooldown <= 0,
-                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
                                 .testTag("auth_resend_reset_otp_button")
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                when {
-                                    isLocked -> "Locked (${lockRemaining}s)"
-                                    resendCooldown > 0 -> "Resend in ${resendCooldown}s"
-                                    else -> "Resend Reset OTP"
-                                }
-                            )
-                        }
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    TextButton(
+                    AstryxButton(
+                        text = "Back to Sign In",
+                        variant = AstryxButtonVariant.Ghost,
+                        size = AstryxButtonSize.Sm,
                         onClick = {
                             showForgotPassword = false
                             resetOtpSent = false
@@ -508,12 +489,8 @@ fun AuthGateScreen(viewModel: StockViewModel) {
                             errorMessage = ""
                             successMessage = ""
                         },
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("auth_back_to_signin_button")
-                    ) {
-                        Text("Back to Sign In", fontSize = 13.sp)
-                    }
+                        modifier = Modifier.testTag("auth_back_to_signin_button")
+                    )
                 } else if (waitingForOtp) {
                     val targetEmail = pendingVerificationEmail.orEmpty()
 
@@ -587,34 +564,28 @@ fun AuthGateScreen(viewModel: StockViewModel) {
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    Button(
+                    AstryxButton(
+                        text = if (isLocked) "Locked (${lockRemaining}s)" else "Verify OTP & Enter",
                         onClick = { submitOtp() },
-                        enabled = !isChecking && !isLocked,
-                        shape = RoundedCornerShape(12.dp),
+                        variant = AstryxButtonVariant.Primary,
+                        size = AstryxButtonSize.Lg,
+                        enabled = !isLocked,
+                        loading = isChecking,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
                             .testTag("auth_verify_otp_button")
-                    ) {
-                        if (isChecking) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                        }
-                        Text(
-                            text = if (isLocked) "Locked (${lockRemaining}s)" else "Verify OTP & Enter",
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    )
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    OutlinedButton(
+                    AstryxButton(
+                        text = when {
+                            isLocked -> "Locked (${lockRemaining}s)"
+                            resendCooldown > 0 -> "Resend OTP in ${resendCooldown}s"
+                            else -> "Resend OTP Code"
+                        },
                         onClick = {
-                            if (isChecking || resendCooldown > 0) return@OutlinedButton
+                            if (isChecking || resendCooldown > 0) return@AstryxButton
                             isChecking = true
                             errorMessage = ""
                             successMessage = ""
@@ -629,44 +600,30 @@ fun AuthGateScreen(viewModel: StockViewModel) {
                                 }
                             }
                         },
-                        enabled = !isChecking && !isLocked && resendCooldown <= 0,
-                        shape = RoundedCornerShape(12.dp),
+                        variant = AstryxButtonVariant.Secondary,
+                        size = AstryxButtonSize.Md,
+                        leadingIcon = Icons.Default.Refresh,
+                        enabled = !isLocked && resendCooldown <= 0,
+                        loading = isChecking,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
                             .testTag("auth_resend_otp_button")
-                    ) {
-                        if (isChecking) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.width(8.dp))
-                        } else {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                        }
-                        Text(
-                            when {
-                                isLocked -> "Locked (${lockRemaining}s)"
-                                resendCooldown > 0 -> "Resend OTP in ${resendCooldown}s"
-                                else -> "Resend OTP Code"
-                            }
-                        )
-                    }
+                    )
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    TextButton(
+                    AstryxButton(
+                        text = "Use a different email",
+                        variant = AstryxButtonVariant.Ghost,
+                        size = AstryxButtonSize.Sm,
                         onClick = {
                             otpCode = ""
                             viewModel.authManager.clearPendingVerification()
                             errorMessage = ""
                             successMessage = ""
                         },
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("auth_change_email_button")
-                    ) {
-                        Text("Use a different email", fontSize = 13.sp)
-                    }
+                        modifier = Modifier.testTag("auth_change_email_button")
+                    )
                 } else {
                     // Email Field
                     OutlinedTextField(
@@ -736,39 +693,30 @@ fun AuthGateScreen(viewModel: StockViewModel) {
 
                     Spacer(modifier = Modifier.height(18.dp))
 
-                    Button(
+                    AstryxButton(
+                        text = when {
+                            isLocked -> "Locked (${lockRemaining}s)"
+                            isChecking -> "Please wait…"
+                            authMode == AuthMode.SIGN_IN -> "Sign In"
+                            else -> "Create Account"
+                        },
                         onClick = { submitAuth() },
-                        enabled = !isLocked && !isChecking,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        variant = AstryxButtonVariant.Primary,
+                        size = AstryxButtonSize.Lg,
+                        enabled = !isLocked,
+                        loading = isChecking,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
                             .testTag("auth_submit_button")
-                    ) {
-                        if (isChecking) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                        }
-                        Text(
-                            text = when {
-                                isLocked -> "Locked (${lockRemaining}s)"
-                                isChecking -> "Please wait…"
-                                authMode == AuthMode.SIGN_IN -> "Sign In"
-                                else -> "Create Account"
-                            },
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    )
 
                     if (authMode == AuthMode.SIGN_IN) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        TextButton(
+                        AstryxButton(
+                            text = "Forgot Password?",
+                            variant = AstryxButtonVariant.Ghost,
+                            size = AstryxButtonSize.Sm,
+                            enabled = !isChecking,
                             onClick = {
                                 showForgotPassword = true
                                 resetOtpSent = false
@@ -778,13 +726,8 @@ fun AuthGateScreen(viewModel: StockViewModel) {
                                 successMessage = ""
                                 viewModel.authManager.clearDeepLinkStatus()
                             },
-                            enabled = !isChecking,
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("auth_forgot_password_button")
-                        ) {
-                            Text("Forgot Password?", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
+                            modifier = Modifier.testTag("auth_forgot_password_button")
+                        )
                     }
                 }
 

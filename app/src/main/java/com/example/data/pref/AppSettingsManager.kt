@@ -91,6 +91,21 @@ class AppSettingsManager(context: Context) {
         _instantDispatchSlip.value = prefs.getBoolean(KEY_INSTANT_DISPATCH_SLIP, true)
     }
 
+    @Synchronized
+    fun resetSequenceAndTeamSettings() {
+        prefs.edit()
+            .remove(KEY_INVOICE_PREFIX)
+            .remove(KEY_NEXT_INVOICE_NUM)
+            .remove(KEY_INVOICE_PAD_DIGITS)
+            .remove(KEY_INVOICE_INCLUDE_FY)
+            .remove(KEY_INVOICE_SEQ_UPDATED_AT)
+            .remove(KEY_QUOTE_PREFIX)
+            .remove(KEY_NEXT_QUOTE_NUM)
+            .remove(KEY_QUOTE_PAD_DIGITS)
+            .commit()
+        reloadFromPrefs()
+    }
+
     fun getInvoiceSeqUpdatedAt(): Long = prefs.getLong(KEY_INVOICE_SEQ_UPDATED_AT, 0L)
 
     fun setLowStockAlertsEnabled(enabled: Boolean) {

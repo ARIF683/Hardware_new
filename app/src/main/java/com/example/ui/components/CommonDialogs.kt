@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.ui.theme.AstryxTokens
 import com.example.ui.theme.DangerRed
 import com.example.util.rememberAppHaptics
 
@@ -69,25 +70,39 @@ fun SimpleConfirmDialog(
     val haptics = rememberAppHaptics()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = title, fontWeight = FontWeight.Bold) },
-        text = { Text(text = message, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+        shape = RoundedCornerShape(AstryxTokens.RadiusPage),
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
         confirmButton = {
-            Button(
+            AstryxButton(
+                text = confirmText,
+                variant = if (isDanger) AstryxButtonVariant.Destructive else AstryxButtonVariant.Primary,
+                size = AstryxButtonSize.Sm,
                 onClick = {
                     if (isDanger) haptics.reject() else haptics.confirm()
                     onConfirm()
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isDanger) DangerRed else MaterialTheme.colorScheme.primary
-                )
-            ) {
-                Text(confirmText)
-            }
+                }
+            )
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text(dismissText)
-            }
+            AstryxButton(
+                text = dismissText,
+                variant = AstryxButtonVariant.Secondary,
+                size = AstryxButtonSize.Sm,
+                onClick = onDismiss
+            )
         }
     )
 }
@@ -109,7 +124,14 @@ fun InputPromptDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = title, fontWeight = FontWeight.Bold) },
+        shape = RoundedCornerShape(AstryxTokens.RadiusPage),
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
             Column {
                 if (message.isNotEmpty()) {
@@ -125,6 +147,7 @@ fun InputPromptDialog(
                     onValueChange = { text = it },
                     placeholder = { Text(placeholder) },
                     singleLine = true,
+                    shape = RoundedCornerShape(AstryxTokens.RadiusElement),
                     visualTransformation = if (isPassword && !passwordVisible) {
                         PasswordVisualTransformation()
                     } else {
@@ -150,22 +173,23 @@ fun InputPromptDialog(
             }
         },
         confirmButton = {
-            Button(
+            AstryxButton(
+                text = confirmText,
+                variant = if (isDanger) AstryxButtonVariant.Destructive else AstryxButtonVariant.Primary,
+                size = AstryxButtonSize.Sm,
                 onClick = {
                     if (isDanger) haptics.reject() else haptics.confirm()
                     onConfirm(text)
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isDanger) DangerRed else MaterialTheme.colorScheme.primary
-                )
-            ) {
-                Text(confirmText)
-            }
+                }
+            )
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
+            AstryxButton(
+                text = "Cancel",
+                variant = AstryxButtonVariant.Secondary,
+                size = AstryxButtonSize.Sm,
+                onClick = onDismiss
+            )
         }
     )
 }

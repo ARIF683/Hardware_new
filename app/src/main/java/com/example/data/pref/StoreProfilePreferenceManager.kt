@@ -191,4 +191,24 @@ class StoreProfilePreferenceManager(context: Context) {
             storeStateCode = nextState
         )
     }
+
+    fun resetLocalState(initialStoreName: String = "") {
+        val cleanName = initialStoreName.trim()
+        synchronized(StoreProfilePreferenceManager::class.java) {
+            val editor = prefs.edit()
+                .remove("store_name")
+                .remove("supervisor_name")
+                .remove("supervisor_role")
+                .remove("depot_location")
+                .remove("store_gst_mode")
+                .remove("store_gstin")
+                .remove("store_state_code")
+            if (cleanName.isNotBlank()) {
+                editor.putString("store_name", cleanName)
+            }
+            editor.commit()
+            _storeIdentity.value = loadStoreIdentity()
+            isInitialized = true
+        }
+    }
 }

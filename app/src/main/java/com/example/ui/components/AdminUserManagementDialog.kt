@@ -41,6 +41,7 @@ fun AdminUserManagementDialog(
     val haptics = rememberAppHaptics()
     val users by viewModel.authManager.registeredUsers.collectAsState()
     val currentUserEmail by viewModel.currentUserEmail.collectAsState()
+    val activeTeam by viewModel.activeTeam.collectAsState()
 
     var showAddUserDialog by remember { mutableStateOf(false) }
     var newUserEmail by remember { mutableStateOf("") }
@@ -98,7 +99,7 @@ fun AdminUserManagementDialog(
                         Column {
                             Text("User & Role Management", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                "${users.size} Registered Accounts",
+                                "${activeTeam?.name ?: "Store"} • ${users.size} Team Members",
                                 fontSize = 11.5.sp,
                                 color = ext.positive,
                                 fontWeight = FontWeight.Medium

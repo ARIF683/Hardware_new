@@ -276,4 +276,12 @@ class FestivalPreferenceManager(context: Context) {
         prefs.edit().putString(KEY_STUDIO_JSON, sanitizedJson).apply()
         _currentConfig.value = parsed
     }
+
+    fun resetLocalState() {
+        synchronized(FestivalPreferenceManager::class.java) {
+            prefs.edit().remove(KEY_STUDIO_JSON).commit()
+            _currentConfig.value = FestivalStudioConfig()
+            isInitialized = true
+        }
+    }
 }

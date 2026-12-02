@@ -307,12 +307,17 @@ class StockViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Store logo updated & saved!")
     }
 
-    val effectiveStoreTitle: StateFlow<String> = storeIdentity.map { identity ->
-        identity.storeName.ifBlank { "S.A. HARDWARE" }
+    val activeTeam: StateFlow<com.example.data.auth.TeamInfo?> = authManager.activeTeam
+    val userTeams: StateFlow<List<com.example.data.auth.TeamInfo>> = authManager.userTeams
+    val pendingJoinCode: StateFlow<String?> = authManager.pendingJoinCode
+    val teamLoading: StateFlow<Boolean> = authManager.teamLoading
+
+    val effectiveStoreTitle: StateFlow<String> = combine(storeIdentity, activeTeam) { identity, team ->
+        identity.storeName.ifBlank { team?.name?.takeIf { it.isNotBlank() } ?: "S.A. HARDWARE" }
     }.stateIn(
         viewModelScope,
         SharingStarted.Eagerly,
-        storeIdentity.value.storeName.ifBlank { "S.A. HARDWARE" }
+        storeIdentity.value.storeName.ifBlank { activeTeam.value?.name?.takeIf { it.isNotBlank() } ?: "S.A. HARDWARE" }
     )
     val activeFestivals: StateFlow<List<FestivalConfig>> = festivalStudioConfig.map { studio ->
         AutoFestivalCalendar.resolveEffectiveFestivals(studio)
@@ -519,19 +524,33 @@ class StockViewModel(application: Application) : AndroidViewModel(application) {
             }
             editor.apply()
         }
-        // Trigger initial remote load only when authenticated; otherwise wait for login
+        // Trigger initial remote load only when authenticated with an active team
         viewModelScope.launch {
-            if (authManager.isAuthed.value) {
+            if (authManager.isAuthed.value && authManager.activeTeam.value != null) {
                 repository.loadFromRemote()
+            }
+        }
+        authManager.onTeamChangedListener = { newTeam ->
+            _currentScreen.value = CurrentScreen.Main
+            _currentTab.value = NavigationTab.HOME
+            selectedGroup.value = null
+            groupBy.value = "none"
+            searchQuery.value = ""
+            selectedItemIds.value = emptySet()
+            isSelectionMode.value = false
+            viewModelScope.launch {
+                repository.switchTeamContext(newTeam)
             }
         }
         viewModelScope.launch {
             var wasAuthed = authManager.isAuthed.value
             authManager.isAuthed.collect { authedNow ->
                 if (!wasAuthed && authedNow) {
-                    repository.resumeBackgroundWork()
-                    repository.initRealtime(force = true)
-                    repository.loadFromRemote()
+                    if (authManager.activeTeam.value != null) {
+                        repository.resumeBackgroundWork()
+                        repository.initRealtime(force = true)
+                        repository.loadFromRemote()
+                    }
                 } else if (wasAuthed && !authedNow) {
                     repository.pauseBackgroundWork()
                 }
@@ -588,6 +607,62 @@ class StockViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("User roles synced from database")
             }
         }
+    }
+
+    fun createTeam(teamName: String, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        authManager.createTeam(teamName) { ok, msg ->
+            if (!msg.isNullOrBlank()) showToast(msg)
+            onResult(ok, msg)
+        }
+    }
+
+    fun joinTeam(inviteCode: String, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        authManager.joinTeamByCode(inviteCode) { ok, msg ->
+            if (!msg.isNullOrBlank()) showToast(msg)
+            onResult(ok, msg)
+        }
+    }
+
+    fun switchTeam(teamId: String, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        authManager.switchTeam(teamId) { ok, msg ->
+            if (!msg.isNullOrBlank()) showToast(msg)
+            onResult(ok, msg)
+        }
+    }
+
+    fun leaveActiveTeam(onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        val currentId = activeTeam.value?.id
+        if (currentId.isNullOrBlank()) {
+            onResult(false, "No active team selected.")
+            return
+        }
+        authManager.leaveTeam(currentId) { ok, msg ->
+            if (!msg.isNullOrBlank()) showToast(msg)
+            onResult(ok, msg)
+        }
+    }
+
+    fun regenerateTeamInviteCode(onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        authManager.regenerateInviteCode { ok, msg ->
+            if (ok && !msg.isNullOrBlank()) {
+                showToast("New invite code: $msg")
+            } else if (!msg.isNullOrBlank()) {
+                showToast(msg)
+            }
+            onResult(ok, msg)
+        }
+    }
+
+    fun handlePendingJoinLink(uri: android.net.Uri?): Boolean {
+        val handled = authManager.handleTeamJoinDeepLink(uri)
+        if (handled) {
+            showToast("Team invite link detected")
+        }
+        return handled
+    }
+
+    fun dismissPendingJoinCode() {
+        authManager.clearPendingJoinCode()
     }
 
     fun dismissUpdateDialog(tagName: String) {

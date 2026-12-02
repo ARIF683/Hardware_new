@@ -100,6 +100,7 @@ class StockRepository(
             onRefreshSession = { authManager.refreshSessionBlocking() },
             onRefreshSessionWithToken = { failed -> authManager.refreshSessionBlocking(failed) }
         )
+        supabaseClient.configureTeamProvider { authManager.activeTeam.value?.id }
         authManager.onSessionClearedListener = {
             pauseBackgroundWork()
             lastKnownRemoteProfile = null
@@ -233,7 +234,7 @@ class StockRepository(
     ).serializeNulls()
 
     init {
-        if (authManager.isAuthed.value) {
+        if (authManager.isAuthed.value && authManager.activeTeam.value != null) {
             initRealtime()
             startPeriodicSync()
         }
@@ -255,6 +256,15 @@ class StockRepository(
     @Synchronized
     fun initRealtime(force: Boolean = false) {
         if (isPausedForBackground && !force) return
+        if (authManager.isAuthed.value && authManager.activeTeam.value == null) {
+            try {
+                realtimeWs?.close(1000, "no_team")
+            } catch (_: Exception) {}
+            realtimeWs = null
+            _isRealtimeLive.value = false
+            _syncStatus.value = "Select or create a team"
+            return
+        }
         if (!supabaseClient.isConfigured()) {
             _isRealtimeLive.value = false
             _syncStatus.value = "Local only · Set Supabase Secrets"
@@ -503,6 +513,11 @@ class StockRepository(
 
     @Synchronized
     fun resumeBackgroundWork() {
+        if (authManager.isAuthed.value && authManager.activeTeam.value == null) {
+            pauseBackgroundWork()
+            _syncStatus.value = "Select or create a team"
+            return
+        }
         isPausedForBackground = false
         startPeriodicSync()
         repositoryScope.launch {
@@ -512,6 +527,23 @@ class StockRepository(
             if (!isPausedForBackground) {
                 initRealtime(force = false)
             }
+        }
+    }
+
+    suspend fun switchTeamContext(team: com.example.data.auth.TeamInfo?) = withContext(Dispatchers.IO) {
+        pauseBackgroundWork()
+        isFlushing = false
+        runCatching { database.clearAllTables() }
+        lastKnownRemoteProfile = null
+        context.getSharedPreferences("tint_machine_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        if (team != null) {
+            isPausedForBackground = false
+            startPeriodicSync()
+            initRealtime(force = true)
+            loadFromRemote()
+        } else {
+            _isRealtimeLive.value = false
+            _syncStatus.value = "Select or create a team"
         }
     }
 
@@ -555,6 +587,11 @@ class StockRepository(
     }
 
     suspend fun loadFromRemote() = withContext(Dispatchers.IO) {
+        if (authManager.isAuthed.value && authManager.activeTeam.value == null) {
+            _isRealtimeLive.value = false
+            _syncStatus.value = "Select or create a team"
+            return@withContext
+        }
         if (!supabaseClient.isConfigured()) {
             _isRealtimeLive.value = false
             _syncStatus.value = "Local only · Set Supabase Secrets"

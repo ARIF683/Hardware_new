@@ -129,6 +129,10 @@ import com.example.data.model.GstBillRecord
 import com.example.data.model.Item
 import com.example.data.model.QuotationLineItem
 import com.example.ui.StockViewModel
+import com.example.ui.components.AstryxButton
+import com.example.ui.components.AstryxButtonSize
+import com.example.ui.components.AstryxButtonVariant
+import com.example.ui.theme.AstryxTokens
 import com.example.ui.theme.LocalExtendedColors
 import com.example.util.DateTimeHelper
 import com.example.util.GstinComplianceHelper
@@ -196,12 +200,12 @@ fun QuickBillingPosScreen(
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    OutlinedButton(
-                        onClick = { isDetailedGstMode = false },
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text("Switch to POS Grid", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
+                    AstryxButton(
+                        text = "Switch to POS Grid",
+                        variant = AstryxButtonVariant.Secondary,
+                        size = AstryxButtonSize.Sm,
+                        onClick = { isDetailedGstMode = false }
+                    )
                 }
             }
             GstCalculatorScreen(viewModel = viewModel)
@@ -1091,8 +1095,12 @@ fun QuickBillingPosScreen(
                                 }
                             }
 
-                            // Primary Checkout Button
-                            Button(
+                            // Primary Checkout Button with Astryx trailing count badge
+                            AstryxButton(
+                                text = "Pay ₹${String.format(Locale.US, "%.2f", grandTotal)}",
+                                trailingBadge = if (cartItems.isNotEmpty()) "${cartItems.size}" else null,
+                                variant = AstryxButtonVariant.Primary,
+                                size = AstryxButtonSize.Md,
                                 onClick = {
                                     if (cartItems.isEmpty()) {
                                         viewModel.showToast("Please add items to cart first!")
@@ -1100,30 +1108,8 @@ fun QuickBillingPosScreen(
                                         showCashCheckoutDialog = true
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .height(46.dp)
-                                    .padding(start = 4.dp)
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = "CHECKOUT - ₹${String.format(Locale.US, "%.2f", grandTotal)}",
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 12.sp,
-                                        letterSpacing = 0.5.sp
-                                    )
-                                    Text(
-                                        text = "${cartItems.size} Items →",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 9.5.sp,
-                                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
-                                    )
-                                }
-                            }
+                                modifier = Modifier.padding(start = 4.dp)
+                            )
                         }
                     }
                 }
@@ -1152,9 +1138,12 @@ fun QuickBillingPosScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(onClick = { searchQuery = ""; selectedCategory = "ALL" }) {
-                        Text("Reset Filters")
-                    }
+                    AstryxButton(
+                        text = "Reset Filters",
+                        variant = AstryxButtonVariant.Secondary,
+                        size = AstryxButtonSize.Sm,
+                        onClick = { searchQuery = ""; selectedCategory = "ALL" }
+                    )
                 }
             } else {
                 LazyVerticalGrid(

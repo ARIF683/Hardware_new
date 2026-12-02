@@ -84,4 +84,14 @@ class LogoPreferenceManager(context: Context) {
             if (cleanLogo != _customLogoUrl.value) saveCustomLogoUrl(cleanLogo)
         }
     }
+
+    fun resetLocalState() {
+        synchronized(LogoPreferenceManager::class.java) {
+            prefs.edit().clear().commit()
+            _selectedLogo.value = AppLogoStyle.ORIGINAL
+            _bannerUrl.value = null
+            _customLogoUrl.value = null
+            isInitialized = true
+        }
+    }
 }

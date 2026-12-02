@@ -29,6 +29,14 @@ import java.util.concurrent.TimeUnit
 
 data class UserAccount(val email: String, val isAdmin: Boolean)
 
+data class TeamInfo(
+    val id: String,
+    val name: String,
+    val inviteCode: String,
+    val isAdmin: Boolean,
+    val role: String = if (isAdmin) "admin" else "staff"
+)
+
 class AuthManager(context: Context) {
     companion object {
         const val MAX_AUTH_TRIES = 5
@@ -41,7 +49,9 @@ class AuthManager(context: Context) {
 
         const val AUTH_REDIRECT_SCHEME = "hardwarestock"
         const val AUTH_REDIRECT_HOST = "auth-callback"
+        const val TEAM_JOIN_HOST = "join"
         const val AUTH_REDIRECT_URL = "$AUTH_REDIRECT_SCHEME://$AUTH_REDIRECT_HOST"
+        const val DEFAULT_LEGACY_TEAM_ID = "default-store-team"
 
         private const val PREFS_NAME = "stock_manager_auth"
         private const val KEY_AUTHED = "is_authed"
@@ -65,14 +75,28 @@ class AuthManager(context: Context) {
         private const val KEY_ENC_ROLES_UPDATED_AT = "registered_users_updated_at_enc"
         private const val KEY_ENC_PENDING_SIGNUP_EMAIL = "pending_signup_email_enc"
         private const val KEY_ENC_LAST_EMAIL = "last_signed_in_email_enc"
+        private const val KEY_ENC_ACTIVE_TEAM_ID = "active_team_id_enc"
+        private const val KEY_ENC_ACTIVE_TEAM_NAME = "active_team_name_enc"
+        private const val KEY_ENC_ACTIVE_TEAM_INVITE_CODE = "active_team_invite_code_enc"
+        private const val KEY_ENC_ACTIVE_TEAM_ROLE = "active_team_role_enc"
+        private const val KEY_ENC_USER_TEAMS = "user_teams_enc"
 
         @androidx.annotation.VisibleForTesting
         internal fun seedTestSessionForTest(
             context: Context,
             email: String,
-            isAdmin: Boolean = false
+            isAdmin: Boolean = false,
+            teamId: String? = DEFAULT_LEGACY_TEAM_ID,
+            teamName: String = "Hardware Depot",
+            inviteCode: String = "HS-LEGACY"
         ) {
-            AuthManager(context).seedTestSession(email, isAdmin)
+            AuthManager(context).seedTestSession(
+                email = email,
+                isAdmin = isAdmin,
+                teamId = teamId,
+                teamName = teamName,
+                inviteCode = inviteCode
+            )
         }
 
         internal fun parseRetryAfterSeconds(headerValue: String?): Int? {
@@ -102,6 +126,38 @@ class AuthManager(context: Context) {
             return uri != null &&
                 uri.scheme.equals(AUTH_REDIRECT_SCHEME, ignoreCase = true) &&
                 uri.host.equals(AUTH_REDIRECT_HOST, ignoreCase = true)
+        }
+
+        fun normalizeInviteCode(raw: String): String {
+            return raw.trim().replace(Regex("[^A-Za-z0-9]"), "").uppercase()
+        }
+
+        fun formatInviteCode(raw: String): String {
+            val norm = normalizeInviteCode(raw)
+            return when {
+                norm.startsWith("HS") && norm.length > 2 -> "HS-${norm.substring(2)}"
+                norm.isNotBlank() -> norm
+                else -> ""
+            }
+        }
+
+        fun buildJoinLink(inviteCode: String): String {
+            val formatted = formatInviteCode(inviteCode).ifBlank { normalizeInviteCode(inviteCode) }
+            return "$AUTH_REDIRECT_SCHEME://$TEAM_JOIN_HOST?code=${URLEncoder.encode(formatted, "UTF-8")}"
+        }
+
+        fun isTeamJoinDeepLink(uri: Uri?): Boolean {
+            return uri != null &&
+                uri.scheme.equals(AUTH_REDIRECT_SCHEME, ignoreCase = true) &&
+                uri.host.equals(TEAM_JOIN_HOST, ignoreCase = true)
+        }
+
+        fun extractJoinCode(uri: Uri?): String? {
+            if (!isTeamJoinDeepLink(uri)) return null
+            val fromQuery = uri?.getQueryParameter("code")?.takeIf { it.isNotBlank() }
+            val raw = fromQuery ?: uri?.pathSegments?.firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
+            val formatted = formatInviteCode(raw)
+            return formatted.takeIf { normalizeInviteCode(it).length >= 4 }
         }
 
         internal fun parseEncodedParams(raw: String?): Map<String, String> {
@@ -220,11 +276,32 @@ class AuthManager(context: Context) {
             hasStoredSessionToken &&
             initialSessionEmail != null
 
+    private val initialUserTeams: List<TeamInfo> =
+        if (initialAuthed) parseTeamsJson(tokenStore.readEncryptedString(KEY_ENC_USER_TEAMS).orEmpty())
+        else emptyList()
+
+    private val initialActiveTeam: TeamInfo? =
+        if (initialAuthed) loadInitialActiveTeam(initialUserTeams) else null
+
     private val _isAuthed = MutableStateFlow(initialAuthed)
     val isAuthed: StateFlow<Boolean> = _isAuthed.asStateFlow()
 
+    private val _activeTeam = MutableStateFlow<TeamInfo?>(initialActiveTeam)
+    val activeTeam: StateFlow<TeamInfo?> = _activeTeam.asStateFlow()
+
+    private val _userTeams = MutableStateFlow<List<TeamInfo>>(initialUserTeams)
+    val userTeams: StateFlow<List<TeamInfo>> = _userTeams.asStateFlow()
+
+    private val _pendingJoinCode = MutableStateFlow<String?>(null)
+    val pendingJoinCode: StateFlow<String?> = _pendingJoinCode.asStateFlow()
+
+    private val _teamLoading = MutableStateFlow(false)
+    val teamLoading: StateFlow<Boolean> = _teamLoading.asStateFlow()
+
     private val _isAdmin = MutableStateFlow(
-        if (initialAuthed) tokenStore.readEncryptedBoolean(KEY_ENC_ADMIN, false) else false
+        if (initialAuthed) {
+            (initialActiveTeam?.isAdmin == true) || tokenStore.readEncryptedBoolean(KEY_ENC_ADMIN, false)
+        } else false
     )
     val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
 
@@ -258,6 +335,7 @@ class AuthManager(context: Context) {
 
     var onRolesChangedListener: ((String, Long) -> Unit)? = null
     var onSessionClearedListener: (() -> Unit)? = null
+    var onTeamChangedListener: ((TeamInfo?) -> Unit)? = null
 
     @Volatile
     internal var lastCacheWipeJob: Job? = null
@@ -822,11 +900,119 @@ class AuthManager(context: Context) {
         }
     }
 
-    private fun clearSensitivePrefsSync() {
+    private fun clearSensitivePrefsSync(newStoreName: String = "") {
+        com.example.data.pref.StoreProfilePreferenceManager(appContext).resetLocalState(initialStoreName = newStoreName)
+        com.example.data.pref.FestivalPreferenceManager(appContext).resetLocalState()
+        com.example.data.pref.LogoPreferenceManager(appContext).resetLocalState()
+        com.example.data.pref.AppSettingsManager(appContext).resetSequenceAndTeamSettings()
         com.example.data.pref.BankingPreferenceManager(appContext).clearAllLocalState()
         listOf("gemini_prefs", "store_profile_prefs", "tint_machine_prefs").forEach { name ->
-            appContext.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
+            appContext.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
         }
+    }
+
+    private fun parseTeamsJson(rawJson: String): List<TeamInfo> {
+        if (rawJson.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(rawJson)
+            val list = mutableListOf<TeamInfo>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("team_id").ifBlank { obj.optString("id") }.trim()
+                val name = obj.optString("team_name").ifBlank { obj.optString("name") }.trim()
+                val inviteCode = formatInviteCode(
+                    obj.optString("invite_code").ifBlank { obj.optString("inviteCode") }
+                )
+                if (id.isBlank() || name.isBlank()) continue
+                val rawRole = obj.optString("role").trim().lowercase()
+                val isAdm = obj.optBoolean("is_admin", obj.optBoolean("isAdmin", false)) ||
+                    rawRole == "admin"
+                list.add(
+                    TeamInfo(
+                        id = id,
+                        name = name,
+                        inviteCode = inviteCode,
+                        isAdmin = isAdm,
+                        role = if (isAdm) "admin" else rawRole.ifBlank { "staff" }
+                    )
+                )
+            }
+            list.distinctBy { it.id }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun serializeTeamsJson(teams: List<TeamInfo>): String {
+        val arr = JSONArray()
+        for (team in teams) {
+            arr.put(
+                JSONObject().apply {
+                    put("team_id", team.id)
+                    put("team_name", team.name)
+                    put("invite_code", team.inviteCode)
+                    put("role", team.role)
+                    put("is_admin", team.isAdmin)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun loadInitialActiveTeam(teams: List<TeamInfo>): TeamInfo? {
+        val activeId = tokenStore.readEncryptedString(KEY_ENC_ACTIVE_TEAM_ID)?.trim().orEmpty()
+        if (activeId.isBlank()) return null
+        val matched = teams.find { it.id == activeId }
+        if (matched != null) return matched
+        val name = tokenStore.readEncryptedString(KEY_ENC_ACTIVE_TEAM_NAME)?.trim().orEmpty()
+        val invite = formatInviteCode(tokenStore.readEncryptedString(KEY_ENC_ACTIVE_TEAM_INVITE_CODE).orEmpty())
+        val role = tokenStore.readEncryptedString(KEY_ENC_ACTIVE_TEAM_ROLE)?.trim()?.lowercase().orEmpty()
+        val isAdm = role == "admin" || tokenStore.readEncryptedBoolean(KEY_ENC_ADMIN, false)
+        return TeamInfo(
+            id = activeId,
+            name = name.ifBlank { "Store Team" },
+            inviteCode = invite,
+            isAdmin = isAdm,
+            role = if (isAdm) "admin" else role.ifBlank { "staff" }
+        )
+    }
+
+    private fun persistTeamState(teams: List<TeamInfo>, active: TeamInfo?) {
+        val cleanTeams = teams.distinctBy { it.id }
+        tokenStore.saveEncryptedString(KEY_ENC_USER_TEAMS, serializeTeamsJson(cleanTeams))
+        if (active != null) {
+            tokenStore.saveEncryptedString(KEY_ENC_ACTIVE_TEAM_ID, active.id)
+            tokenStore.saveEncryptedString(KEY_ENC_ACTIVE_TEAM_NAME, active.name)
+            tokenStore.saveEncryptedString(KEY_ENC_ACTIVE_TEAM_INVITE_CODE, active.inviteCode)
+            tokenStore.saveEncryptedString(KEY_ENC_ACTIVE_TEAM_ROLE, active.role)
+        } else {
+            tokenStore.removeEncryptedKey(KEY_ENC_ACTIVE_TEAM_ID)
+            tokenStore.removeEncryptedKey(KEY_ENC_ACTIVE_TEAM_NAME)
+            tokenStore.removeEncryptedKey(KEY_ENC_ACTIVE_TEAM_INVITE_CODE)
+            tokenStore.removeEncryptedKey(KEY_ENC_ACTIVE_TEAM_ROLE)
+        }
+        _userTeams.value = cleanTeams
+        _activeTeam.value = active
+    }
+
+    private fun clearAllTeamState() {
+        tokenStore.removeEncryptedKey(KEY_ENC_USER_TEAMS)
+        tokenStore.removeEncryptedKey(KEY_ENC_ACTIVE_TEAM_ID)
+        tokenStore.removeEncryptedKey(KEY_ENC_ACTIVE_TEAM_NAME)
+        tokenStore.removeEncryptedKey(KEY_ENC_ACTIVE_TEAM_INVITE_CODE)
+        tokenStore.removeEncryptedKey(KEY_ENC_ACTIVE_TEAM_ROLE)
+        _userTeams.value = emptyList()
+        _activeTeam.value = null
+    }
+
+    fun handleTeamJoinDeepLink(uri: Uri?): Boolean {
+        val code = extractJoinCode(uri) ?: return false
+        _pendingJoinCode.value = code
+        return true
+    }
+
+    fun clearPendingJoinCode() {
+        _pendingJoinCode.value = null
     }
 
     @androidx.annotation.VisibleForTesting
@@ -838,7 +1024,10 @@ class AuthManager(context: Context) {
         isAdmin: Boolean = false,
         accessToken: String = "robolectric-test-jwt",
         refreshToken: String = "robolectric-test-refresh",
-        expiresAtMillis: Long? = null
+        expiresAtMillis: Long? = null,
+        teamId: String? = DEFAULT_LEGACY_TEAM_ID,
+        teamName: String = "Hardware Depot",
+        inviteCode: String = "HS-LEGACY"
     ) {
         val clean = email.trim().lowercase()
         val resolvedExp = (expiresAtMillis ?: parseJwtExpiryMillis(accessToken)).takeIf { it > 0L }
@@ -847,6 +1036,19 @@ class AuthManager(context: Context) {
         tokenStore.saveEncryptedBoolean(KEY_ENC_ADMIN, isAdmin)
         tokenStore.saveEncryptedString(KEY_ENC_CURRENT_USER_EMAIL, clean)
         tokenStore.saveEncryptedString(KEY_ENC_LAST_EMAIL, clean)
+        val seededTeam = teamId?.trim()?.takeIf { it.isNotBlank() }?.let { tid ->
+            TeamInfo(
+                id = tid,
+                name = teamName.ifBlank { "Hardware Depot" },
+                inviteCode = formatInviteCode(inviteCode).ifBlank { "HS-LEGACY" },
+                isAdmin = isAdmin,
+                role = if (isAdmin) "admin" else "staff"
+            )
+        }
+        persistTeamState(
+            teams = if (seededTeam != null) listOf(seededTeam) else emptyList(),
+            active = seededTeam
+        )
         scrubLegacySessionPrefs()
         _currentUserEmail.value = clean
         _isAdmin.value = isAdmin
@@ -861,7 +1063,11 @@ class AuthManager(context: Context) {
         tokenStore.saveEncryptedBoolean(KEY_ENC_AUTHED, false)
         tokenStore.saveEncryptedBoolean(KEY_ENC_ADMIN, false)
         tokenStore.removeEncryptedKey(KEY_ENC_CURRENT_USER_EMAIL)
+        tokenStore.removeEncryptedKey(KEY_ENC_REGISTERED_USERS)
+        tokenStore.removeEncryptedKey(KEY_ENC_ROLES_UPDATED_AT)
+        clearAllTeamState()
         scrubLegacySessionPrefs()
+        _registeredUsers.value = emptyList()
         _currentUserEmail.value = null
         _isAdmin.value = false
         _isAuthed.value = false
@@ -877,8 +1083,8 @@ class AuthManager(context: Context) {
         if (revokeServer && isSupabaseConfigured() && tokenToRevoke.isNotBlank()) {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    val baseUrl = com.example.BuildConfig.SUPABASE_URL.trim().trim('"').trimEnd('/')
-                    val apiKey = com.example.BuildConfig.SUPABASE_KEY.trim().trim('"')
+                    val baseUrl = resolvedSupabaseBaseUrl()
+                    val apiKey = resolvedSupabaseApiKey()
                     val req = Request.Builder()
                         .url("$baseUrl/auth/v1/logout")
                         .addHeader("apikey", apiKey)
@@ -981,6 +1187,15 @@ class AuthManager(context: Context) {
             if (matched != null && matched.isAdmin != _isAdmin.value) {
                 _isAdmin.value = matched.isAdmin
                 tokenStore.saveEncryptedBoolean(KEY_ENC_ADMIN, matched.isAdmin)
+                val currentTeam = _activeTeam.value
+                if (currentTeam != null && currentTeam.isAdmin != matched.isAdmin) {
+                    val updatedTeam = currentTeam.copy(
+                        isAdmin = matched.isAdmin,
+                        role = if (matched.isAdmin) "admin" else "staff"
+                    )
+                    val updatedTeams = _userTeams.value.map { if (it.id == updatedTeam.id) updatedTeam else it }
+                    persistTeamState(updatedTeams, updatedTeam)
+                }
             }
         }
     }
@@ -1017,8 +1232,13 @@ class AuthManager(context: Context) {
         val now = System.currentTimeMillis()
         saveUsersLocally(current, now)
         onRolesChangedListener?.invoke(serializeUsers(current), now)
+        val teamId = _activeTeam.value?.id
         CoroutineScope(Dispatchers.IO).launch {
-            pushRemoteUserUpsert(clean, isAdmin)
+            if (!teamId.isNullOrBlank() && isSupabaseConfigured()) {
+                pushTeamMemberUpsertBlocking(teamId, clean, isAdmin)
+            } else {
+                pushRemoteUserUpsert(clean, isAdmin)
+            }
         }
     }
 
@@ -1029,8 +1249,13 @@ class AuthManager(context: Context) {
         val now = System.currentTimeMillis()
         saveUsersLocally(current, now)
         onRolesChangedListener?.invoke(serializeUsers(current), now)
+        val teamId = _activeTeam.value?.id
         CoroutineScope(Dispatchers.IO).launch {
-            pushRemoteUserDelete(clean)
+            if (!teamId.isNullOrBlank() && isSupabaseConfigured()) {
+                pushTeamMemberRemoveBlocking(teamId, clean)
+            } else {
+                pushRemoteUserDelete(clean)
+            }
         }
     }
 
@@ -1253,8 +1478,8 @@ class AuthManager(context: Context) {
         if (!isSupabaseConfigured()) return null
         val authHeader = requireActiveTokenHeader(overrideToken) ?: return null
         return try {
-            val baseUrl = com.example.BuildConfig.SUPABASE_URL.trim().trim('"').trimEnd('/')
-            val apiKey = com.example.BuildConfig.SUPABASE_KEY.trim().trim('"')
+            val baseUrl = resolvedSupabaseBaseUrl()
+            val apiKey = resolvedSupabaseApiKey()
             val req = Request.Builder()
                 .url("$baseUrl/rest/v1/app_users?select=email,is_admin&order=email.asc")
                 .addHeader("apikey", apiKey)
@@ -1275,8 +1500,8 @@ class AuthManager(context: Context) {
         if (!isSupabaseConfigured()) return false
         val authHeader = requireActiveTokenHeader(overrideToken) ?: return false
         return try {
-            val baseUrl = com.example.BuildConfig.SUPABASE_URL.trim().trim('"').trimEnd('/')
-            val apiKey = com.example.BuildConfig.SUPABASE_KEY.trim().trim('"')
+            val baseUrl = resolvedSupabaseBaseUrl()
+            val apiKey = resolvedSupabaseApiKey()
             val payload = JSONObject()
                 .put("email", email.trim().lowercase())
                 .put("is_admin", isAdmin)
@@ -1299,8 +1524,8 @@ class AuthManager(context: Context) {
         if (!isSupabaseConfigured()) return false
         val authHeader = requireActiveTokenHeader() ?: return false
         return try {
-            val baseUrl = com.example.BuildConfig.SUPABASE_URL.trim().trim('"').trimEnd('/')
-            val apiKey = com.example.BuildConfig.SUPABASE_KEY.trim().trim('"')
+            val baseUrl = resolvedSupabaseBaseUrl()
+            val apiKey = resolvedSupabaseApiKey()
             val encodedEmail = URLEncoder.encode(email.trim().lowercase(), "UTF-8")
             val req = Request.Builder()
                 .url("$baseUrl/rest/v1/app_users?email=eq.$encodedEmail")
@@ -1314,9 +1539,578 @@ class AuthManager(context: Context) {
         }
     }
 
+    private fun parseTeamMemberUsersJson(rawBody: String): List<UserAccount> {
+        return try {
+            val jsonArr = JSONArray(rawBody)
+            val list = mutableListOf<UserAccount>()
+            for (i in 0 until jsonArr.length()) {
+                val obj = jsonArr.optJSONObject(i) ?: continue
+                val email = obj.optString("user_email")
+                    .ifBlank { obj.optString("email") }
+                    .trim()
+                    .lowercase()
+                if (email.isBlank()) continue
+                val roleStr = obj.optString("role").trim().lowercase()
+                val isAdm = obj.optBoolean("is_admin", obj.optBoolean("isAdmin", false)) || roleStr == "admin"
+                list.add(UserAccount(email, isAdm))
+            }
+            list.distinctBy { it.email }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun fetchMyTeamsBlocking(overrideToken: String? = null): List<TeamInfo>? {
+        if (!isSupabaseConfigured()) return null
+        val authHeader = requireActiveTokenHeader(overrideToken) ?: return null
+        return try {
+            val baseUrl = resolvedSupabaseBaseUrl()
+            val apiKey = resolvedSupabaseApiKey()
+            val req = Request.Builder()
+                .url("$baseUrl/rest/v1/rpc/get_my_teams")
+                .addHeader("apikey", apiKey)
+                .addHeader("Authorization", authHeader)
+                .addHeader("Content-Type", "application/json")
+                .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string().orEmpty()
+                parseTeamsJson(body)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchTeamMembersBlocking(teamId: String, overrideToken: String? = null): List<UserAccount>? {
+        if (!isSupabaseConfigured() || teamId.isBlank()) return null
+        val authHeader = requireActiveTokenHeader(overrideToken) ?: return null
+        return try {
+            val baseUrl = resolvedSupabaseBaseUrl()
+            val apiKey = resolvedSupabaseApiKey()
+            val payload = JSONObject().put("p_team_id", teamId).toString()
+            val req = Request.Builder()
+                .url("$baseUrl/rest/v1/rpc/get_team_members")
+                .addHeader("apikey", apiKey)
+                .addHeader("Authorization", authHeader)
+                .addHeader("Content-Type", "application/json")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string().orEmpty()
+                parseTeamMemberUsersJson(body)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun pushTeamMemberUpsertBlocking(
+        teamId: String,
+        email: String,
+        isAdmin: Boolean,
+        overrideToken: String? = null
+    ): Boolean {
+        if (!isSupabaseConfigured() || teamId.isBlank()) return false
+        val authHeader = requireActiveTokenHeader(overrideToken) ?: return false
+        return try {
+            val baseUrl = resolvedSupabaseBaseUrl()
+            val apiKey = resolvedSupabaseApiKey()
+            val payload = JSONObject()
+                .put("p_team_id", teamId)
+                .put("p_email", email.trim().lowercase())
+                .put("p_is_admin", isAdmin)
+                .toString()
+            val req = Request.Builder()
+                .url("$baseUrl/rest/v1/rpc/upsert_team_member")
+                .addHeader("apikey", apiKey)
+                .addHeader("Authorization", authHeader)
+                .addHeader("Content-Type", "application/json")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { it.isSuccessful }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun pushTeamMemberRemoveBlocking(teamId: String, email: String): Boolean {
+        if (!isSupabaseConfigured() || teamId.isBlank()) return false
+        val authHeader = requireActiveTokenHeader() ?: return false
+        return try {
+            val baseUrl = resolvedSupabaseBaseUrl()
+            val apiKey = resolvedSupabaseApiKey()
+            val payload = JSONObject()
+                .put("p_team_id", teamId)
+                .put("p_email", email.trim().lowercase())
+                .toString()
+            val req = Request.Builder()
+                .url("$baseUrl/rest/v1/rpc/remove_team_member")
+                .addHeader("apikey", apiKey)
+                .addHeader("Authorization", authHeader)
+                .addHeader("Content-Type", "application/json")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { it.isSuccessful }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun applyActiveTeamTransitionBlocking(
+        team: TeamInfo?,
+        allTeams: List<TeamInfo>,
+        wipeLocalCache: Boolean,
+        initialStoreName: String = ""
+    ) {
+        if (wipeLocalCache) {
+            clearSensitivePrefsSync(newStoreName = initialStoreName)
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    com.example.data.local.AppDatabase.getDatabase(appContext).clearAllTables()
+                }
+            }
+        }
+
+        val currentEmail = _currentUserEmail.value?.trim()?.lowercase().orEmpty()
+        val fetchedMembers = if (team != null && isSupabaseConfigured()) {
+            fetchTeamMembersBlocking(team.id)
+        } else null
+
+        val resolvedMembers = when {
+            fetchedMembers != null -> fetchedMembers
+            team == null -> emptyList()
+            currentEmail.isNotBlank() -> listOf(UserAccount(currentEmail, team.isAdmin))
+            else -> emptyList()
+        }
+        val resolvedAdmin = team?.isAdmin ?: false
+
+        withContext(Dispatchers.Main) {
+            persistTeamState(allTeams, team)
+            _isAdmin.value = resolvedAdmin
+            tokenStore.saveEncryptedBoolean(KEY_ENC_ADMIN, resolvedAdmin)
+            saveUsersLocally(resolvedMembers, System.currentTimeMillis())
+            onTeamChangedListener?.invoke(team)
+        }
+    }
+
+    fun createTeam(
+        teamName: String,
+        callback: (Boolean, String?) -> Unit
+    ) {
+        val cleanName = teamName.trim()
+        if (cleanName.length < 2) {
+            callback(false, "Shop / team name must be at least 2 characters.")
+            return
+        }
+        if (!_isAuthed.value) {
+            callback(false, "Please sign in first.")
+            return
+        }
+        _teamLoading.value = true
+
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                if (!isSupabaseConfigured()) {
+                    if (allowOfflineTestFallback()) {
+                        val generatedId = "team_${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}"
+                        val codeChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+                        val rnd = java.security.SecureRandom()
+                        val codeSuffix = (1..6).map { codeChars[rnd.nextInt(codeChars.length)] }.joinToString("")
+                        val createdTeam = TeamInfo(
+                            id = generatedId,
+                            name = cleanName,
+                            inviteCode = "HS-$codeSuffix",
+                            isAdmin = true,
+                            role = "admin"
+                        )
+                        val nextTeams = (_userTeams.value + createdTeam).distinctBy { it.id }
+                        applyActiveTeamTransitionBlocking(
+                            team = createdTeam,
+                            allTeams = nextTeams,
+                            wipeLocalCache = true,
+                            initialStoreName = cleanName
+                        )
+                        withContext(Dispatchers.Main) {
+                            _teamLoading.value = false
+                            callback(true, "Workspace \"${createdTeam.name}\" created! Invite code: ${createdTeam.inviteCode}")
+                        }
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            _teamLoading.value = false
+                            callback(false, unconfiguredAuthMessage())
+                        }
+                    }
+                    return@launch
+                }
+
+                ensureValidSessionBlocking()
+                val authHeader = requireActiveTokenHeader()
+                if (authHeader == null) {
+                    withContext(Dispatchers.Main) {
+                        _teamLoading.value = false
+                        callback(false, "Session expired. Please sign in again.")
+                    }
+                    return@launch
+                }
+
+                val baseUrl = resolvedSupabaseBaseUrl()
+                val apiKey = resolvedSupabaseApiKey()
+                val payload = JSONObject().put("p_team_name", cleanName).toString()
+                val req = Request.Builder()
+                    .url("$baseUrl/rest/v1/rpc/create_team")
+                    .addHeader("apikey", apiKey)
+                    .addHeader("Authorization", authHeader)
+                    .addHeader("Content-Type", "application/json")
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val msg = friendlySupabaseError(body, resp.code)
+                        withContext(Dispatchers.Main) {
+                            _teamLoading.value = false
+                            callback(false, msg)
+                        }
+                        return@use
+                    }
+
+                    val parsed = parseTeamsJson(
+                        if (body.trim().startsWith("{")) "[$body]" else body
+                    ).firstOrNull()
+                    if (parsed == null) {
+                        withContext(Dispatchers.Main) {
+                            _teamLoading.value = false
+                            callback(false, "Unexpected server response while creating team.")
+                        }
+                        return@use
+                    }
+                    val teams = fetchMyTeamsBlocking() ?: (_userTeams.value + parsed).distinctBy { it.id }
+                    val resolved = teams.find { it.id == parsed.id } ?: parsed
+                    applyActiveTeamTransitionBlocking(
+                        team = resolved,
+                        allTeams = teams,
+                        wipeLocalCache = true,
+                        initialStoreName = resolved.name
+                    )
+                    withContext(Dispatchers.Main) {
+                        _teamLoading.value = false
+                        callback(true, "Created workspace \"${resolved.name}\" • Invite code: ${resolved.inviteCode}")
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _teamLoading.value = false
+                    callback(false, "Could not create team: ${e.message ?: "Network error"}")
+                }
+            }
+        }
+    }
+
+    fun joinTeamByCode(
+        inviteCode: String,
+        callback: (Boolean, String?) -> Unit
+    ) {
+        val norm = normalizeInviteCode(inviteCode)
+        val formatted = formatInviteCode(inviteCode)
+        if (norm.length < 4) {
+            callback(false, "Enter a valid team invite code (e.g. HS-A1B2C3).")
+            return
+        }
+        if (!_isAuthed.value) {
+            callback(false, "Please sign in first.")
+            return
+        }
+        _teamLoading.value = true
+
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                if (!isSupabaseConfigured()) {
+                    if (allowOfflineTestFallback()) {
+                        val existingMatch = _userTeams.value.find {
+                            normalizeInviteCode(it.inviteCode) == norm
+                        }
+                        val joined = existingMatch ?: TeamInfo(
+                            id = "team_${norm.lowercase()}",
+                            name = "Team $formatted",
+                            inviteCode = formatted,
+                            isAdmin = false,
+                            role = "staff"
+                        )
+                        val nextTeams = (_userTeams.value + joined).distinctBy { it.id }
+                        clearPendingJoinCode()
+                        applyActiveTeamTransitionBlocking(
+                            team = joined,
+                            allTeams = nextTeams,
+                            wipeLocalCache = true
+                        )
+                        withContext(Dispatchers.Main) {
+                            _teamLoading.value = false
+                            callback(true, "Joined \"${joined.name}\"")
+                        }
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            _teamLoading.value = false
+                            callback(false, unconfiguredAuthMessage())
+                        }
+                    }
+                    return@launch
+                }
+
+                ensureValidSessionBlocking()
+                val authHeader = requireActiveTokenHeader()
+                if (authHeader == null) {
+                    withContext(Dispatchers.Main) {
+                        _teamLoading.value = false
+                        callback(false, "Session expired. Please sign in again.")
+                    }
+                    return@launch
+                }
+
+                val baseUrl = resolvedSupabaseBaseUrl()
+                val apiKey = resolvedSupabaseApiKey()
+                val payload = JSONObject().put("p_invite_code", formatted).toString()
+                val req = Request.Builder()
+                    .url("$baseUrl/rest/v1/rpc/join_team_by_code")
+                    .addHeader("apikey", apiKey)
+                    .addHeader("Authorization", authHeader)
+                    .addHeader("Content-Type", "application/json")
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val msg = friendlySupabaseError(body, resp.code)
+                        withContext(Dispatchers.Main) {
+                            _teamLoading.value = false
+                            callback(false, msg)
+                        }
+                        return@use
+                    }
+
+                    val parsed = parseTeamsJson(
+                        if (body.trim().startsWith("{")) "[$body]" else body
+                    ).firstOrNull()
+                    if (parsed == null) {
+                        withContext(Dispatchers.Main) {
+                            _teamLoading.value = false
+                            callback(false, "Invalid invite code or team not found.")
+                        }
+                        return@use
+                    }
+
+                    clearPendingJoinCode()
+                    val teams = fetchMyTeamsBlocking() ?: (_userTeams.value + parsed).distinctBy { it.id }
+                    val resolved = teams.find { it.id == parsed.id } ?: parsed
+                    applyActiveTeamTransitionBlocking(
+                        team = resolved,
+                        allTeams = teams,
+                        wipeLocalCache = true
+                    )
+                    withContext(Dispatchers.Main) {
+                        _teamLoading.value = false
+                        callback(true, "Joined workspace \"${resolved.name}\"")
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _teamLoading.value = false
+                    callback(false, "Could not join team: ${e.message ?: "Network error"}")
+                }
+            }
+        }
+    }
+
+    fun switchTeam(teamId: String, callback: (Boolean, String?) -> Unit = { _, _ -> }) {
+        val target = _userTeams.value.find { it.id == teamId }
+        if (target == null) {
+            callback(false, "Selected team not found in your memberships.")
+            return
+        }
+        if (_activeTeam.value?.id == target.id) {
+            callback(true, "Already viewing ${target.name}")
+            return
+        }
+        _teamLoading.value = true
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                applyActiveTeamTransitionBlocking(
+                    team = target,
+                    allTeams = _userTeams.value,
+                    wipeLocalCache = true
+                )
+                withContext(Dispatchers.Main) {
+                    _teamLoading.value = false
+                    callback(true, "Switched to \"${target.name}\"")
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _teamLoading.value = false
+                    callback(false, "Failed to switch team: ${e.message}")
+                }
+            }
+        }
+    }
+
+    fun leaveTeam(teamId: String, callback: (Boolean, String?) -> Unit = { _, _ -> }) {
+        val myEmail = _currentUserEmail.value?.trim()?.lowercase()
+        if (myEmail.isNullOrBlank()) {
+            callback(false, "No signed-in user.")
+            return
+        }
+        _teamLoading.value = true
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                if (isSupabaseConfigured()) {
+                    ensureValidSessionBlocking()
+                    val authHeader = requireActiveTokenHeader()
+                    if (authHeader == null) {
+                        withContext(Dispatchers.Main) {
+                            _teamLoading.value = false
+                            callback(false, "Session expired.")
+                        }
+                        return@launch
+                    }
+                    val baseUrl = resolvedSupabaseBaseUrl()
+                    val apiKey = resolvedSupabaseApiKey()
+                    val payload = JSONObject()
+                        .put("p_team_id", teamId)
+                        .put("p_email", myEmail)
+                        .toString()
+                    val req = Request.Builder()
+                        .url("$baseUrl/rest/v1/rpc/remove_team_member")
+                        .addHeader("apikey", apiKey)
+                        .addHeader("Authorization", authHeader)
+                        .addHeader("Content-Type", "application/json")
+                        .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            val msg = friendlySupabaseError(resp.body?.string().orEmpty(), resp.code)
+                            withContext(Dispatchers.Main) {
+                                _teamLoading.value = false
+                                callback(false, msg)
+                            }
+                            return@launch
+                        }
+                    }
+                } else if (!allowOfflineTestFallback()) {
+                    withContext(Dispatchers.Main) {
+                        _teamLoading.value = false
+                        callback(false, unconfiguredAuthMessage())
+                    }
+                    return@launch
+                }
+
+                val remaining = _userTeams.value.filter { it.id != teamId }
+                val nextActive = remaining.firstOrNull()
+                applyActiveTeamTransitionBlocking(
+                    team = nextActive,
+                    allTeams = remaining,
+                    wipeLocalCache = true
+                )
+                withContext(Dispatchers.Main) {
+                    _teamLoading.value = false
+                    callback(true, if (nextActive != null) "Left team. Switched to ${nextActive.name}." else "Left team.")
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _teamLoading.value = false
+                    callback(false, "Could not leave team: ${e.message ?: "Network error"}")
+                }
+            }
+        }
+    }
+
+    fun regenerateInviteCode(callback: (Boolean, String?) -> Unit) {
+        val currentTeam = _activeTeam.value
+        if (currentTeam == null || !_isAdmin.value) {
+            callback(false, "Only a team admin can regenerate the invite code.")
+            return
+        }
+        _teamLoading.value = true
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                if (!isSupabaseConfigured()) {
+                    if (allowOfflineTestFallback()) {
+                        val codeChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+                        val rnd = java.security.SecureRandom()
+                        val suffix = (1..6).map { codeChars[rnd.nextInt(codeChars.length)] }.joinToString("")
+                        val updatedTeam = currentTeam.copy(inviteCode = "HS-$suffix")
+                        val updatedList = _userTeams.value.map { if (it.id == updatedTeam.id) updatedTeam else it }
+                        withContext(Dispatchers.Main) {
+                            persistTeamState(updatedList, updatedTeam)
+                            _teamLoading.value = false
+                            callback(true, updatedTeam.inviteCode)
+                        }
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            _teamLoading.value = false
+                            callback(false, unconfiguredAuthMessage())
+                        }
+                    }
+                    return@launch
+                }
+
+                ensureValidSessionBlocking()
+                val authHeader = requireActiveTokenHeader() ?: run {
+                    withContext(Dispatchers.Main) {
+                        _teamLoading.value = false
+                        callback(false, "Session expired.")
+                    }
+                    return@launch
+                }
+                val baseUrl = resolvedSupabaseBaseUrl()
+                val apiKey = resolvedSupabaseApiKey()
+                val payload = JSONObject().put("p_team_id", currentTeam.id).toString()
+                val req = Request.Builder()
+                    .url("$baseUrl/rest/v1/rpc/regenerate_team_invite_code")
+                    .addHeader("apikey", apiKey)
+                    .addHeader("Authorization", authHeader)
+                    .addHeader("Content-Type", "application/json")
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty().trim().trim('"')
+                    if (!resp.isSuccessful || body.isBlank()) {
+                        val msg = friendlySupabaseError(body, resp.code)
+                        withContext(Dispatchers.Main) {
+                            _teamLoading.value = false
+                            callback(false, msg)
+                        }
+                        return@use
+                    }
+                    val formatted = formatInviteCode(body)
+                    val updatedTeam = currentTeam.copy(inviteCode = formatted)
+                    val updatedList = _userTeams.value.map { if (it.id == updatedTeam.id) updatedTeam else it }
+                    withContext(Dispatchers.Main) {
+                        persistTeamState(updatedList, updatedTeam)
+                        _teamLoading.value = false
+                        callback(true, formatted)
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _teamLoading.value = false
+                    callback(false, "Could not regenerate invite code: ${e.message ?: "Network error"}")
+                }
+            }
+        }
+    }
+
     fun syncUsersFromCloud(onComplete: ((Boolean) -> Unit)? = null) {
         CoroutineScope(Dispatchers.IO).launch {
-            val remoteUsers = fetchRemoteAppUsersBlocking()
+            val activeTeamId = _activeTeam.value?.id
+            val remoteUsers = if (!activeTeamId.isNullOrBlank() && isSupabaseConfigured()) {
+                fetchTeamMembersBlocking(activeTeamId) ?: fetchRemoteAppUsersBlocking()
+            } else {
+                fetchRemoteAppUsersBlocking()
+            }
             if (remoteUsers != null) {
                 val activeEmail = _currentUserEmail.value
                 withContext(Dispatchers.Main) {
@@ -1400,7 +2194,6 @@ class AuthManager(context: Context) {
                         sessionRevoked = true
                     }
                     statusCode == 401 && refreshSucceeded -> {
-                        // A freshly rotated access token was still rejected by /auth/v1/user
                         sessionRevoked = true
                     }
                 }
@@ -1414,18 +2207,40 @@ class AuthManager(context: Context) {
                 return@launch
             }
 
-            val remoteUsers = fetchRemoteAppUsersBlocking()
+            val remoteTeams = if (isSupabaseConfigured()) fetchMyTeamsBlocking(token) else null
+            val currentActiveId = _activeTeam.value?.id
+            val resolvedTeam = when {
+                remoteTeams != null && currentActiveId != null ->
+                    remoteTeams.find { it.id == currentActiveId } ?: remoteTeams.firstOrNull()
+                remoteTeams != null -> remoteTeams.firstOrNull()
+                else -> _activeTeam.value
+            }
+
+            val remoteUsers = when {
+                resolvedTeam != null && isSupabaseConfigured() ->
+                    fetchTeamMembersBlocking(resolvedTeam.id, token) ?: fetchRemoteAppUsersBlocking(token)
+                isSupabaseConfigured() && resolvedTeam == null -> emptyList()
+                else -> null
+            }
+
             withContext(Dispatchers.Main) {
+                if (remoteTeams != null) {
+                    val previousTeamId = _activeTeam.value?.id
+                    persistTeamState(remoteTeams, resolvedTeam)
+                    if (previousTeamId != resolvedTeam?.id) {
+                        onTeamChangedListener?.invoke(resolvedTeam)
+                    }
+                }
                 if (remoteUsers != null) {
                     saveUsersLocally(remoteUsers)
                     val matched = remoteUsers.find { it.email.equals(activeEmail, ignoreCase = true) }
-                    val resolvedAdmin = (matched?.isAdmin == true) || metadataAdmin
+                    val resolvedAdmin = (resolvedTeam?.isAdmin == true) || (matched?.isAdmin == true) || metadataAdmin
                     _isAdmin.value = resolvedAdmin
                     tokenStore.saveEncryptedBoolean(KEY_ENC_ADMIN, resolvedAdmin)
                     onComplete?.invoke(resolvedAdmin)
                 } else {
                     val localMatched = _registeredUsers.value.find { it.email.equals(activeEmail, ignoreCase = true) }
-                    val resolvedAdmin = (localMatched?.isAdmin == true) || metadataAdmin
+                    val resolvedAdmin = (resolvedTeam?.isAdmin == true) || (localMatched?.isAdmin == true) || metadataAdmin
                     _isAdmin.value = resolvedAdmin
                     tokenStore.saveEncryptedBoolean(KEY_ENC_ADMIN, resolvedAdmin)
                     onComplete?.invoke(resolvedAdmin)
@@ -1443,7 +2258,8 @@ class AuthManager(context: Context) {
     ) {
         val clean = email.trim().lowercase()
         val previousEmail = _currentUserEmail.value?.trim()?.lowercase()
-        if (!previousEmail.isNullOrBlank() && !previousEmail.equals(clean, ignoreCase = true)) {
+        val userSwitched = !previousEmail.isNullOrBlank() && !previousEmail.equals(clean, ignoreCase = true)
+        if (userSwitched) {
             clearSensitivePrefsSync()
             withContext(Dispatchers.IO) {
                 runCatching {
@@ -1462,16 +2278,42 @@ class AuthManager(context: Context) {
             if (allowOfflineTestFallback()) "robolectric-test-refresh" else ""
         }
 
-        val remoteUsers = fetchRemoteAppUsersBlocking(effectiveAccessToken.takeIf { it.isNotBlank() })
+        val tokenForRpc = effectiveAccessToken.takeIf { it.isNotBlank() }
+        val remoteTeams = if (isSupabaseConfigured()) fetchMyTeamsBlocking(tokenForRpc) else null
+        val savedActiveId = if (!userSwitched) {
+            tokenStore.readEncryptedString(KEY_ENC_ACTIVE_TEAM_ID)?.trim()
+        } else null
+
+        val resolvedTeams: List<TeamInfo> = when {
+            remoteTeams != null -> remoteTeams
+            userSwitched -> emptyList()
+            else -> _userTeams.value
+        }
+        val resolvedTeam: TeamInfo? = when {
+            remoteTeams != null -> {
+                remoteTeams.find { !savedActiveId.isNullOrBlank() && it.id == savedActiveId }
+                    ?: remoteTeams.firstOrNull()
+            }
+            userSwitched -> null
+            else -> _activeTeam.value
+        }
+
+        val remoteUsers = when {
+            resolvedTeam != null && isSupabaseConfigured() ->
+                fetchTeamMembersBlocking(resolvedTeam.id, tokenForRpc)
+                    ?: fetchRemoteAppUsersBlocking(tokenForRpc)
+            isSupabaseConfigured() && resolvedTeam == null -> emptyList()
+            else -> fetchRemoteAppUsersBlocking(tokenForRpc)
+        }
 
         val resolvedAdmin: Boolean
         val updatedUsers: List<UserAccount>
 
         if (remoteUsers != null) {
             val remoteMatch = remoteUsers.find { it.email.equals(clean, ignoreCase = true) }
-            resolvedAdmin = (remoteMatch?.isAdmin == true) || metadataIsAdmin
-            if (metadataIsAdmin && (remoteMatch == null || !remoteMatch.isAdmin)) {
-                pushRemoteUserUpsert(clean, true, effectiveAccessToken.takeIf { it.isNotBlank() })
+            resolvedAdmin = (resolvedTeam?.isAdmin == true) || (remoteMatch?.isAdmin == true) || metadataIsAdmin
+            if (resolvedTeam == null && metadataIsAdmin && (remoteMatch == null || !remoteMatch.isAdmin)) {
+                pushRemoteUserUpsert(clean, true, tokenForRpc)
                 updatedUsers = if (remoteMatch == null) {
                     (remoteUsers + UserAccount(clean, true)).distinctBy { it.email }
                 } else {
@@ -1479,7 +2321,7 @@ class AuthManager(context: Context) {
                         if (it.email.equals(clean, ignoreCase = true)) UserAccount(clean, true) else it
                     }
                 }
-            } else if (remoteMatch == null) {
+            } else if (remoteMatch == null && resolvedTeam != null) {
                 updatedUsers = (remoteUsers + UserAccount(clean, resolvedAdmin)).distinctBy { it.email }
             } else {
                 updatedUsers = remoteUsers
@@ -1487,8 +2329,8 @@ class AuthManager(context: Context) {
         } else {
             val localList = _registeredUsers.value
             val localMatch = localList.find { it.email.equals(clean, ignoreCase = true) }
-            resolvedAdmin = (localMatch?.isAdmin == true) || metadataIsAdmin
-            updatedUsers = if (localMatch == null) {
+            resolvedAdmin = (resolvedTeam?.isAdmin == true) || (localMatch?.isAdmin == true) || metadataIsAdmin
+            updatedUsers = if (localMatch == null && resolvedTeam != null) {
                 (localList + UserAccount(clean, resolvedAdmin)).distinctBy { it.email }
             } else {
                 localList
@@ -1497,6 +2339,7 @@ class AuthManager(context: Context) {
 
         withContext(Dispatchers.Main) {
             val now = System.currentTimeMillis()
+            persistTeamState(resolvedTeams, resolvedTeam)
             saveUsersLocally(updatedUsers, now)
             onRolesChangedListener?.invoke(serializeUsers(updatedUsers), now)
 

@@ -88,6 +88,13 @@ import com.example.data.model.TransactionRecord
 import com.example.data.remote.UpdateStatus
 import com.example.ui.NavigationTab
 import com.example.ui.StockViewModel
+import com.example.ui.components.AstryxButton
+import com.example.ui.components.AstryxButtonSize
+import com.example.ui.components.AstryxButtonVariant
+import com.example.ui.components.AstryxCard
+import com.example.ui.components.AstryxIconButton
+import com.example.ui.components.AstryxSectionHeader
+import com.example.ui.theme.AstryxTokens
 import com.example.ui.theme.LocalExtendedColors
 import com.example.util.DateTimeHelper
 import com.example.util.ImageModelHelper
@@ -309,47 +316,21 @@ fun HomeScreen(viewModel: StockViewModel) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     // Notification Bell with Red Numeric Badge
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                if (lowStockCount > 0) {
-                                    viewModel.inStockOnly.value = false
-                                    viewModel.requestedStockStatusFilter.value = "low"
-                                    viewModel.navigateTo(NavigationTab.ITEMS)
-                                } else {
-                                    viewModel.showToast("All inventory levels are healthy")
-                                }
-                            }
-                            .testTag("home_notifications_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Notifications,
-                            contentDescription = "Stock Alerts",
-                            tint = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        if (lowStockCount > 0 && lowStockAlertsEnabled) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = (-6).dp, y = 6.dp)
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .background(ext.danger),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (lowStockCount > 99) "99" else "$lowStockCount",
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                    AstryxIconButton(
+                        icon = Icons.Outlined.Notifications,
+                        contentDescription = "Stock Alerts",
+                        badgeCount = if (lowStockAlertsEnabled) lowStockCount else 0,
+                        modifier = Modifier.testTag("home_notifications_button"),
+                        onClick = {
+                            if (lowStockCount > 0) {
+                                viewModel.inStockOnly.value = false
+                                viewModel.requestedStockStatusFilter.value = "low"
+                                viewModel.navigateTo(NavigationTab.ITEMS)
+                            } else {
+                                viewModel.showToast("All inventory levels are healthy")
                             }
                         }
-                    }
+                    )
 
                     // Store Profile Avatar (tap to update store logo)
                     Box(
@@ -507,19 +488,14 @@ fun HomeScreen(viewModel: StockViewModel) {
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(10.dp))
-                                Button(
+                                AstryxButton(
+                                    text = "Install Update In 1 Tap",
+                                    leadingIcon = Icons.Default.Download,
+                                    variant = AstryxButtonVariant.Primary,
+                                    size = AstryxButtonSize.Md,
                                     onClick = { viewModel.startDownloadAndInstall(status.info.apkDownloadUrl) },
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                ) {
-                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Install Update In 1 Tap", fontWeight = FontWeight.Bold)
-                                }
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         }
                     }
@@ -780,34 +756,17 @@ fun HomeScreen(viewModel: StockViewModel) {
 
         // 4. Overview Card
         item {
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            AstryxCard(
+                shape = RoundedCornerShape(AstryxTokens.RadiusPage - 2.dp),
+                containerColor = ext.surfaceElevated,
+                borderColor = ext.borderSubtle,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.BarChart,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Overview",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
+                AstryxSectionHeader(
+                    title = "Overview",
+                    icon = Icons.Default.BarChart,
+                    iconTint = MaterialTheme.colorScheme.primary
+                )
 
                     Spacer(modifier = Modifier.height(14.dp))
 
@@ -861,7 +820,6 @@ fun HomeScreen(viewModel: StockViewModel) {
                             }
                         )
                     }
-                }
             }
         }
 
@@ -1076,30 +1034,13 @@ fun HomeScreen(viewModel: StockViewModel) {
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    Button(
+                    AstryxButton(
+                        text = "Get Started",
+                        variant = AstryxButtonVariant.Primary,
+                        size = AstryxButtonSize.Sm,
                         onClick = { viewModel.navigateTo(NavigationTab.ITEMS) },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .heightIn(min = 44.dp)
-                            .testTag("home_get_started_button")
-                    ) {
-                        Text(
-                            text = "Get Started",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
+                        modifier = Modifier.testTag("home_get_started_button")
+                    )
                 }
             }
         }
@@ -1122,26 +1063,24 @@ private fun QuickNavTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier
-            .heightIn(min = 90.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+    val ext = LocalExtendedColors.current
+    AstryxCard(
+        shape = RoundedCornerShape(AstryxTokens.RadiusContainer),
+        containerColor = ext.surfaceElevated,
+        borderColor = ext.borderSubtle,
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 12.dp),
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 90.dp)
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(AstryxTokens.RadiusElement + 2.dp))
                     .background(accent.copy(alpha = if (isDark) 0.16f else 0.12f)),
                 contentAlignment = Alignment.Center
             ) {
@@ -1155,8 +1094,7 @@ private fun QuickNavTile(
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = label,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1175,19 +1113,17 @@ private fun OverviewStatBox(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier
-            .heightIn(min = 112.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+    val ext = LocalExtendedColors.current
+    AstryxCard(
+        shape = RoundedCornerShape(AstryxTokens.RadiusContainer),
+        containerColor = ext.surfaceMuted,
+        borderColor = ext.borderSubtle,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp),
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 112.dp)
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -1208,16 +1144,17 @@ private fun OverviewStatBox(
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = count,
-                fontSize = 23.sp,
-                fontWeight = FontWeight.ExtraBold,
+                style = MaterialTheme.typography.headlineLarge.copy(
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.ExtraBold
+                ),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = label,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

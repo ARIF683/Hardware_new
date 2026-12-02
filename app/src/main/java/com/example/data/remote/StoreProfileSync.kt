@@ -46,6 +46,16 @@ data class RemoteStoreProfile(
 object StoreProfileSyncCodec {
     const val PROFILE_CLIENT_ID = "00000000-0000-0000-0000-000000000001"
     const val PROFILE_SUPPLIER = "__STORE_PROFILE__"
+    const val DEFAULT_LEGACY_TEAM_ID = "default-store-team"
+
+    fun profileIdForTeam(teamId: String?): String {
+        val clean = teamId?.trim().orEmpty()
+        return if (clean.isEmpty() || clean == DEFAULT_LEGACY_TEAM_ID) {
+            PROFILE_CLIENT_ID
+        } else {
+            "profile_$clean"
+        }
+    }
 
     private fun JSONObject.optPresentString(key: String): String? {
         if (!has(key) || isNull(key)) return null
@@ -201,10 +211,17 @@ object StoreProfileSyncCodec {
         }
     }
 
-    fun toStoreProfilePayload(profile: RemoteStoreProfile, updatedBy: String? = null): JSONObject {
+    fun toStoreProfilePayload(
+        profile: RemoteStoreProfile,
+        updatedBy: String? = null,
+        teamId: String? = null
+    ): JSONObject {
         val profileObj = toJsonObject(profile)
         return JSONObject().apply {
-            put("id", PROFILE_CLIENT_ID)
+            put("id", profileIdForTeam(teamId))
+            if (!teamId.isNullOrBlank()) {
+                put("team_id", teamId.trim())
+            }
             put("profile_json", profileObj.toString())
             put("updated_at", profileObj.optLong("updatedAt", System.currentTimeMillis()))
             if (!updatedBy.isNullOrBlank()) {

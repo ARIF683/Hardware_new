@@ -133,6 +133,9 @@ class SupabaseClient(
     @Volatile
     private var onRefreshSessionWithToken: ((String) -> Boolean)? = null
 
+    @Volatile
+    private var teamIdProvider: (() -> String?)? = null
+
     fun configureAuth(
         accessTokenProvider: () -> String,
         onRefreshSession: (() -> Boolean)? = null,
@@ -141,6 +144,34 @@ class SupabaseClient(
         this.accessTokenProvider = accessTokenProvider
         this.onRefreshSession = onRefreshSession
         this.onRefreshSessionWithToken = onRefreshSessionWithToken
+    }
+
+    fun configureTeamProvider(provider: () -> String?) {
+        this.teamIdProvider = provider
+    }
+
+    private fun activeTeamIdOrNull(): String? =
+        teamIdProvider?.invoke()?.trim()?.takeIf { it.isNotBlank() }
+
+    private fun encodedActiveTeamIdOrNull(): String? =
+        activeTeamIdOrNull()?.let { java.net.URLEncoder.encode(it, "UTF-8") }
+
+    private fun JSONObject.withActiveTeamId(): JSONObject {
+        activeTeamIdOrNull()?.let { put("team_id", it) }
+        return this
+    }
+
+    private fun JSONArray.withActiveTeamId(): JSONArray {
+        val tid = activeTeamIdOrNull() ?: return this
+        for (i in 0 until length()) {
+            optJSONObject(i)?.put("team_id", tid)
+        }
+        return this
+    }
+
+    private fun withTeamFilter(path: String): String {
+        val enc = encodedActiveTeamIdOrNull() ?: return path
+        return if (path.contains("?")) "$path&team_id=eq.$enc" else "$path?team_id=eq.$enc"
     }
 
     private fun activeBearerToken(): String {
@@ -188,7 +219,7 @@ class SupabaseClient(
         val result = mutableListOf<Item>()
         var offset = 0
         while (true) {
-            val req = newRequestBuilder("items?select=*&order=o.asc&limit=1000&offset=$offset")
+            val req = newRequestBuilder(withTeamFilter("items?select=*&order=o.asc&limit=1000&offset=$offset"))
                 .get()
                 .build()
             executeSupabaseCall(req).use { resp ->
@@ -207,7 +238,7 @@ class SupabaseClient(
     }
 
     suspend fun fetchRecentTransactions(limit: Int = 500): List<TransactionRecord> = withContext(Dispatchers.IO) {
-        val req = newRequestBuilder("transactions?select=*&order=created_at.desc&limit=$limit")
+        val req = newRequestBuilder(withTeamFilter("transactions?select=*&order=created_at.desc&limit=$limit"))
             .get()
             .build()
         executeSupabaseCall(req).use { resp ->
@@ -234,7 +265,7 @@ class SupabaseClient(
     suspend fun upsertItems(items: List<Item>): Unit = withContext(Dispatchers.IO) {
         if (items.isEmpty()) return@withContext
         items.chunked(BATCH_SIZE).forEach { chunk ->
-            val jsonArray = JSONArray(itemListAdapter.toJson(chunk))
+            val jsonArray = JSONArray(itemListAdapter.toJson(chunk)).withActiveTeamId()
             val maxAttempts = 20
             var chunkDone = false
             for (attempt in 1..maxAttempts) {
@@ -257,6 +288,7 @@ class SupabaseClient(
                             missingCol != null &&
                             missingCol != "id" &&
                             missingCol != "name" &&
+                            missingCol != "team_id" &&
                             unsupportedItemColumns.add(missingCol)
                         ) {
                             Log.w(tag, "Supabase 'items' lacks column '$missingCol' (PGRST204); stripping and retrying (attempt $attempt)")
@@ -282,7 +314,7 @@ class SupabaseClient(
                 stripUnsupportedColumns(patchObj)
             }
             if (patchObj.length() == 0) return@withContext
-            val req = newRequestBuilder("items?id=eq.$encodedId")
+            val req = newRequestBuilder(withTeamFilter("items?id=eq.$encodedId"))
                 .addHeader("Prefer", "return=minimal")
                 .patch(patchObj.toString().toRequestBody(jsonMediaType))
                 .build()
@@ -294,6 +326,7 @@ class SupabaseClient(
                     missingCol != null &&
                     missingCol != "id" &&
                     missingCol != "name" &&
+                    missingCol != "team_id" &&
                     unsupportedItemColumns.add(missingCol)
                 ) {
                     Log.w(tag, "Supabase 'items' lacks column '$missingCol' during patch (PGRST204); stripping and retrying (attempt $attempt)")
@@ -308,7 +341,7 @@ class SupabaseClient(
         if (ids.isEmpty()) return@withContext
         ids.chunked(BATCH_SIZE).forEach { chunk ->
             val idsFormatted = chunk.joinToString(",") { java.net.URLEncoder.encode(it, "UTF-8") }
-            val req = newRequestBuilder("items?id=in.($idsFormatted)")
+            val req = newRequestBuilder(withTeamFilter("items?id=in.($idsFormatted)"))
                 .delete()
                 .build()
             executeSupabaseCall(req).use { resp ->
@@ -321,7 +354,7 @@ class SupabaseClient(
     }
 
     suspend fun deleteAllItems(): Unit = withContext(Dispatchers.IO) {
-        val req = newRequestBuilder("items?id=not.is.null")
+        val req = newRequestBuilder(withTeamFilter("items?id=not.is.null"))
             .delete()
             .build()
         executeSupabaseCall(req).use { resp ->
@@ -334,7 +367,7 @@ class SupabaseClient(
 
     suspend fun insertTransactions(transactions: List<TransactionRecord>): Unit = withContext(Dispatchers.IO) {
         if (transactions.isEmpty()) return@withContext
-        val json = txListAdapter.toJson(transactions)
+        val json = JSONArray(txListAdapter.toJson(transactions)).withActiveTeamId().toString()
 
         // 1. Try plain POST first (standard PostgREST insert without on_conflict to avoid Postgres 42P10 error)
         var req = newRequestBuilder("transactions")
@@ -363,7 +396,7 @@ class SupabaseClient(
                     put("note", tx.note)
                     put("unit", tx.unit)
                     put("created_at", tx.createdAt)
-                }
+                }.withActiveTeamId()
                 jsonArray.put(obj)
             }
             req = newRequestBuilder("transactions")
@@ -386,7 +419,7 @@ class SupabaseClient(
                     put("note", tx.note)
                     put("unit", tx.unit)
                     put("created_at", tx.createdAt)
-                }
+                }.withActiveTeamId()
                 jsonArrayNoClientId.put(obj)
             }
             req = newRequestBuilder("transactions")
@@ -404,14 +437,14 @@ class SupabaseClient(
     }
 
     suspend fun clearTransactions(): Unit = withContext(Dispatchers.IO) {
-        val reqId = newRequestBuilder("transactions?id=not.is.null")
+        val reqId = newRequestBuilder(withTeamFilter("transactions?id=not.is.null"))
             .delete()
             .build()
         val firstFailedMsg = executeSupabaseCall(reqId).use { resp ->
             if (resp.isSuccessful) return@withContext
             resp.body?.string() ?: "HTTP ${resp.code}"
         }
-        val reqClientId = newRequestBuilder("transactions?client_id=not.is.null")
+        val reqClientId = newRequestBuilder(withTeamFilter("transactions?client_id=not.is.null"))
             .delete()
             .build()
         executeSupabaseCall(reqClientId).use { resp ->
@@ -423,7 +456,7 @@ class SupabaseClient(
     }
 
     suspend fun insertPurchase(purchase: PurchaseRecord): Unit = withContext(Dispatchers.IO) {
-        val json = purchaseAdapter.toJson(purchase)
+        val json = JSONObject(purchaseAdapter.toJson(purchase)).withActiveTeamId().toString()
         val req = newRequestBuilder("purchases")
             .addHeader("Prefer", "return=minimal")
             .post(json.toRequestBody(jsonMediaType))
@@ -440,7 +473,7 @@ class SupabaseClient(
         val list = mutableListOf<DailyCashflowRecord>()
         var offset = 0
         while (true) {
-            val req = newRequestBuilder("daily_cashflow?select=*&order=date.desc,id.asc&limit=$PAGE_SIZE&offset=$offset")
+            val req = newRequestBuilder(withTeamFilter("daily_cashflow?select=*&order=date.desc,id.asc&limit=$PAGE_SIZE&offset=$offset"))
                 .get()
                 .build()
             executeSupabaseCall(req).use { resp ->
@@ -484,7 +517,7 @@ class SupabaseClient(
                 }
                 put("note", rec.note)
                 put("created_at", rec.createdAt.ifEmpty { DateTimeHelper.nowIso() })
-            }
+            }.withActiveTeamId()
         }
 
         fun makeJsonArray(incTitle: Boolean, incPaymentMode: Boolean): JSONArray {
@@ -572,7 +605,7 @@ class SupabaseClient(
                     }
 
                     // Try 3b: Single record PATCH only counts if at least 1 row was matched & updated
-                    val patchReq = newRequestBuilder("daily_cashflow?id=eq.${java.net.URLEncoder.encode(rec.id, "UTF-8")}")
+                    val patchReq = newRequestBuilder(withTeamFilter("daily_cashflow?id=eq.${java.net.URLEncoder.encode(rec.id, "UTF-8")}"))
                         .addHeader("Prefer", "return=representation")
                         .patch(obj.toString().toRequestBody(jsonMediaType))
                         .build()
@@ -621,7 +654,7 @@ class SupabaseClient(
         if (ids.isEmpty()) return@withContext
         try {
             val idsFormatted = ids.joinToString(",") { java.net.URLEncoder.encode(it, "UTF-8") }
-            var req = newRequestBuilder("daily_cashflow?id=in.($idsFormatted)")
+            var req = newRequestBuilder(withTeamFilter("daily_cashflow?id=in.($idsFormatted)"))
                 .delete()
                 .build()
             var firstErr = ""
@@ -634,7 +667,7 @@ class SupabaseClient(
 
             if (ids.size == 1) {
                 val singleId = java.net.URLEncoder.encode(ids[0], "UTF-8")
-                req = newRequestBuilder("daily_cashflow?id=eq.$singleId")
+                req = newRequestBuilder(withTeamFilter("daily_cashflow?id=eq.$singleId"))
                     .delete()
                     .build()
                 executeSupabaseCall(req).use { resp ->
@@ -663,7 +696,7 @@ class SupabaseClient(
             val list = mutableListOf<QuotationRecord>()
             var offset = 0
             while (true) {
-                val req = newRequestBuilder("quotations?select=*&order=created_at.desc,id.asc&limit=$PAGE_SIZE&offset=$offset")
+                val req = newRequestBuilder(withTeamFilter("quotations?select=*&order=created_at.desc,id.asc&limit=$PAGE_SIZE&offset=$offset"))
                     .get()
                     .build()
                 executeSupabaseCall(req).use { resp ->
@@ -728,7 +761,7 @@ class SupabaseClient(
                         else -> DateTimeHelper.nowIso()
                     }
                     put("created_at", safeCreatedAt)
-                }
+                }.withActiveTeamId()
                 jsonArray.put(obj)
             }
 
@@ -772,7 +805,7 @@ class SupabaseClient(
         if (ids.isEmpty()) return@withContext
         ids.chunked(BATCH_SIZE).forEach { chunk ->
             val idsFormatted = chunk.joinToString(",") { java.net.URLEncoder.encode(it, "UTF-8") }
-            val req = newRequestBuilder("quotations?id=in.($idsFormatted)")
+            val req = newRequestBuilder(withTeamFilter("quotations?id=in.($idsFormatted)"))
                 .delete()
                 .build()
             executeSupabaseCall(req).use { resp ->
@@ -786,7 +819,7 @@ class SupabaseClient(
     }
 
     suspend fun deleteAllCashflow(): Unit = withContext(Dispatchers.IO) {
-        val req = newRequestBuilder("daily_cashflow?id=not.is.null")
+        val req = newRequestBuilder(withTeamFilter("daily_cashflow?id=not.is.null"))
             .delete()
             .build()
         executeSupabaseCall(req).use { resp ->
@@ -798,7 +831,7 @@ class SupabaseClient(
     }
 
     suspend fun deleteAllQuotations(): Unit = withContext(Dispatchers.IO) {
-        val req = newRequestBuilder("quotations?id=not.is.null")
+        val req = newRequestBuilder(withTeamFilter("quotations?id=not.is.null"))
             .delete()
             .build()
         executeSupabaseCall(req).use { resp ->
@@ -815,7 +848,7 @@ class SupabaseClient(
             val list = mutableListOf<LedgerAccount>()
             var offset = 0
             while (true) {
-                val req = newRequestBuilder("ledger_accounts?select=*&order=name.asc,id.asc&limit=$PAGE_SIZE&offset=$offset")
+                val req = newRequestBuilder(withTeamFilter("ledger_accounts?select=*&order=name.asc,id.asc&limit=$PAGE_SIZE&offset=$offset"))
                     .get()
                     .build()
                 executeSupabaseCall(req).use { resp ->
@@ -855,7 +888,7 @@ class SupabaseClient(
                     put("notes", acc.notes)
                     put("created_at", acc.createdAt)
                     put("updated_at", acc.updatedAt)
-                }
+                }.withActiveTeamId()
                 jsonArray.put(obj)
             }
             val req = newRequestBuilder("ledger_accounts?on_conflict=id")
@@ -876,7 +909,7 @@ class SupabaseClient(
         if (ids.isEmpty()) return@withContext
         ids.chunked(BATCH_SIZE).forEach { chunk ->
             val idsFormatted = chunk.joinToString(",") { java.net.URLEncoder.encode(it, "UTF-8") }
-            val req = newRequestBuilder("ledger_accounts?id=in.($idsFormatted)")
+            val req = newRequestBuilder(withTeamFilter("ledger_accounts?id=in.($idsFormatted)"))
                 .delete()
                 .build()
             executeSupabaseCall(req).use { resp ->
@@ -892,7 +925,8 @@ class SupabaseClient(
     // ==================== STORE PROFILE & BANKING SYNC ====================
     suspend fun fetchStoreProfile(): RemoteStoreProfile? = withContext(Dispatchers.IO) {
         try {
-            val req = newRequestBuilder("store_profile?id=eq.${StoreProfileSyncCodec.PROFILE_CLIENT_ID}&limit=1")
+            val profileId = java.net.URLEncoder.encode(StoreProfileSyncCodec.profileIdForTeam(activeTeamIdOrNull()), "UTF-8")
+            val req = newRequestBuilder("store_profile?id=eq.$profileId&limit=1")
                 .get()
                 .build()
             executeSupabaseCall(req).use { resp ->
@@ -913,7 +947,7 @@ class SupabaseClient(
 
     suspend fun saveStoreProfile(profile: RemoteStoreProfile, updatedBy: String? = null): Boolean = withContext(Dispatchers.IO) {
         try {
-            val payload = StoreProfileSyncCodec.toStoreProfilePayload(profile, updatedBy)
+            val payload = StoreProfileSyncCodec.toStoreProfilePayload(profile, updatedBy, teamId = activeTeamIdOrNull())
             val req = newRequestBuilder("store_profile?on_conflict=id")
                 .addHeader("Prefer", "resolution=merge-duplicates,return=minimal")
                 .post(payload.toString().toRequestBody(jsonMediaType))
@@ -974,7 +1008,7 @@ class SupabaseClient(
     }
 
     suspend fun deleteAllLedgerAccounts(): Unit = withContext(Dispatchers.IO) {
-        val req = newRequestBuilder("ledger_accounts?id=not.is.null")
+        val req = newRequestBuilder(withTeamFilter("ledger_accounts?id=not.is.null"))
             .delete()
             .build()
         executeSupabaseCall(req).use { resp ->
@@ -986,7 +1020,7 @@ class SupabaseClient(
     }
 
     suspend fun deleteAllLedgerEntries(): Unit = withContext(Dispatchers.IO) {
-        val req = newRequestBuilder("ledger_entries?id=not.is.null")
+        val req = newRequestBuilder(withTeamFilter("ledger_entries?id=not.is.null"))
             .delete()
             .build()
         executeSupabaseCall(req).use { resp ->
@@ -1003,7 +1037,7 @@ class SupabaseClient(
             val list = mutableListOf<LedgerEntry>()
             var offset = 0
             while (true) {
-                val req = newRequestBuilder("ledger_entries?select=*&order=created_at.desc,id.asc&limit=$PAGE_SIZE&offset=$offset")
+                val req = newRequestBuilder(withTeamFilter("ledger_entries?select=*&order=created_at.desc,id.asc&limit=$PAGE_SIZE&offset=$offset"))
                     .get()
                     .build()
                 executeSupabaseCall(req).use { resp ->
@@ -1042,7 +1076,7 @@ class SupabaseClient(
                     put("description", entry.description)
                     put("bill_ref", entry.billRef)
                     put("created_at", entry.createdAt)
-                }
+                }.withActiveTeamId()
                 jsonArray.put(obj)
             }
             val req = newRequestBuilder("ledger_entries?on_conflict=id")
@@ -1063,7 +1097,7 @@ class SupabaseClient(
         if (ids.isEmpty()) return@withContext
         ids.chunked(BATCH_SIZE).forEach { chunk ->
             val idsFormatted = chunk.joinToString(",") { java.net.URLEncoder.encode(it, "UTF-8") }
-            val req = newRequestBuilder("ledger_entries?id=in.($idsFormatted)")
+            val req = newRequestBuilder(withTeamFilter("ledger_entries?id=in.($idsFormatted)"))
                 .delete()
                 .build()
             executeSupabaseCall(req).use { resp ->
@@ -1082,7 +1116,7 @@ class SupabaseClient(
             val list = mutableListOf<GstBillRecord>()
             var offset = 0
             while (true) {
-                val req = newRequestBuilder("gst_bills?select=*&order=created_at.desc,id.asc&limit=$PAGE_SIZE&offset=$offset")
+                val req = newRequestBuilder(withTeamFilter("gst_bills?select=*&order=created_at.desc,id.asc&limit=$PAGE_SIZE&offset=$offset"))
                     .get()
                     .build()
                 executeSupabaseCall(req).use { resp ->
@@ -1132,7 +1166,7 @@ class SupabaseClient(
                     if (bill.pdfPath != null) put("pdf_path", bill.pdfPath) else put("pdf_path", JSONObject.NULL)
                     put("status", bill.status)
                     put("created_at", bill.createdAt)
-                }
+                }.withActiveTeamId()
                 jsonArray.put(obj)
             }
             val req = newRequestBuilder("gst_bills?on_conflict=id")
@@ -1153,7 +1187,7 @@ class SupabaseClient(
         if (ids.isEmpty()) return@withContext
         ids.chunked(BATCH_SIZE).forEach { chunk ->
             val idsFormatted = chunk.joinToString(",") { java.net.URLEncoder.encode(it, "UTF-8") }
-            val req = newRequestBuilder("gst_bills?id=in.($idsFormatted)")
+            val req = newRequestBuilder(withTeamFilter("gst_bills?id=in.($idsFormatted)"))
                 .delete()
                 .build()
             executeSupabaseCall(req).use { resp ->
@@ -1166,7 +1200,7 @@ class SupabaseClient(
     }
 
     suspend fun deleteAllGstBills(): Unit = withContext(Dispatchers.IO) {
-        val req = newRequestBuilder("gst_bills?id=not.is.null")
+        val req = newRequestBuilder(withTeamFilter("gst_bills?id=not.is.null"))
             .delete()
             .build()
         executeSupabaseCall(req).use { resp ->
@@ -1183,7 +1217,7 @@ class SupabaseClient(
             val list = mutableListOf<ColorTintLog>()
             var offset = 0
             while (true) {
-                val req = newRequestBuilder("color_tint_logs?select=*&order=tint_timestamp.desc,tint_record_id.asc&limit=$PAGE_SIZE&offset=$offset")
+                val req = newRequestBuilder(withTeamFilter("color_tint_logs?select=*&order=tint_timestamp.desc,tint_record_id.asc&limit=$PAGE_SIZE&offset=$offset"))
                     .get()
                     .build()
                 executeSupabaseCall(req).use { resp ->
@@ -1230,7 +1264,7 @@ class SupabaseClient(
                     put("processed_at", logRec.processedAt)
                     put("colorant_used", logRec.colorantUsed)
                     put("colorant_quantity", logRec.colorantQuantity)
-                }
+                }.withActiveTeamId()
                 jsonArray.put(obj)
             }
             val req = newRequestBuilder("color_tint_logs?on_conflict=tint_record_id")
@@ -1251,7 +1285,7 @@ class SupabaseClient(
         if (ids.isEmpty()) return@withContext
         ids.chunked(BATCH_SIZE).forEach { chunk ->
             val idsFormatted = chunk.joinToString(",") { java.net.URLEncoder.encode(it, "UTF-8") }
-            val req = newRequestBuilder("color_tint_logs?tint_record_id=in.($idsFormatted)")
+            val req = newRequestBuilder(withTeamFilter("color_tint_logs?tint_record_id=in.($idsFormatted)"))
                 .delete()
                 .build()
             executeSupabaseCall(req).use { resp ->
@@ -1264,7 +1298,7 @@ class SupabaseClient(
     }
 
     suspend fun deleteAllColorTintLogs(): Unit = withContext(Dispatchers.IO) {
-        val req = newRequestBuilder("color_tint_logs?tint_record_id=not.is.null")
+        val req = newRequestBuilder(withTeamFilter("color_tint_logs?tint_record_id=not.is.null"))
             .delete()
             .build()
         executeSupabaseCall(req).use { resp ->
@@ -1477,6 +1511,7 @@ class SupabaseClient(
             return null
         }
         val connSeq = realtimeSeq.incrementAndGet()
+        val scopedTeamId = activeTeamIdOrNull()
         val wsUrl = baseUrl.replace("https://", "wss://").replace("http://", "ws://") +
             "/realtime/v1/websocket?apikey=$apiKey&vsn=1.0.0"
         val request = Request.Builder()
@@ -1497,7 +1532,7 @@ class SupabaseClient(
                     }
                     return
                 }
-                Log.d(tag, "Realtime WS connected to Supabase")
+                Log.d(tag, "Realtime WS connected to Supabase (team=${scopedTeamId ?: "none"})")
                 val currentToken = accessTokenProvider?.invoke()?.trim().orEmpty().ifBlank { userToken }
                 val tables = listOf(
                     "items",
@@ -1520,6 +1555,9 @@ class SupabaseClient(
                                     put("event", "*")
                                     put("schema", "public")
                                     put("table", table)
+                                    if (scopedTeamId != null) {
+                                        put("filter", "team_id=eq.$scopedTeamId")
+                                    }
                                 })
                             })
                         })
@@ -1576,6 +1614,15 @@ class SupabaseClient(
                         val type = dataObj?.optString("type") ?: ""
                         val record = dataObj?.optJSONObject("record") ?: dataObj?.optJSONObject("new")
                         val oldRecord = dataObj?.optJSONObject("old_record") ?: dataObj?.optJSONObject("old")
+
+                        if (scopedTeamId != null) {
+                            val recTeam = record?.optString("team_id")?.trim().orEmpty()
+                            val oldTeam = oldRecord?.optString("team_id")?.trim().orEmpty()
+                            val eventTeam = recTeam.ifBlank { oldTeam }
+                            if (eventTeam.isNotBlank() && eventTeam != scopedTeamId) {
+                                return
+                            }
+                        }
 
                         fun extractOldId(vararg altKeys: String): String? {
                             for (k in altKeys) {
@@ -1772,7 +1819,7 @@ class SupabaseClient(
 
     suspend fun fetchAllAuditLogs(): List<com.example.data.model.AuditLogRecord> = withContext(Dispatchers.IO) {
         try {
-            val req = newRequestBuilder("audit_logs?select=*&order=created_at.desc&limit=500")
+            val req = newRequestBuilder(withTeamFilter("audit_logs?select=*&order=created_at.desc&limit=500"))
                 .get()
                 .build()
             executeSupabaseCall(req).use { resp ->
@@ -1808,7 +1855,7 @@ class SupabaseClient(
                 put("action", record.action)
                 put("details", record.details)
                 put("created_at", record.createdAt)
-            }
+            }.withActiveTeamId()
             val req = newRequestBuilder("audit_logs?on_conflict=id")
                 .addHeader("Prefer", "resolution=merge-duplicates,return=minimal")
                 .post(JSONArray().put(obj).toString().toRequestBody(jsonMediaType))

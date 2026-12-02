@@ -94,10 +94,16 @@ import com.example.ui.screens.QuotationScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SmoothSplashScreen
 import com.example.ui.screens.StockTransactionDialog
+import com.example.ui.screens.TeamGateScreen
 import com.example.ui.screens.TransactionsScreen
 import android.content.Intent
 import android.net.Uri
 import com.example.ui.screens.ColorMachineTintDialog
+import com.example.ui.components.AstryxButton
+import com.example.ui.components.AstryxButtonSize
+import com.example.ui.components.AstryxButtonVariant
+import com.example.ui.theme.AstryxTokens
+import com.example.ui.theme.LocalExtendedColors
 import com.example.ui.theme.StockManagerTheme
 import com.example.util.rememberAppHaptics
 
@@ -148,10 +154,16 @@ class MainActivity : ComponentActivity() {
         }
 
         if (uri != null) {
-            if (com.example.data.auth.AuthManager.isAuthDeepLink(uri)) {
-                viewModel.authManager.handleAuthDeepLink(uri)
-            } else {
-                viewModel.loadExternalTintReport(this, uri)
+            when {
+                com.example.data.auth.AuthManager.isAuthDeepLink(uri) -> {
+                    viewModel.authManager.handleAuthDeepLink(uri)
+                }
+                com.example.data.auth.AuthManager.isTeamJoinDeepLink(uri) -> {
+                    viewModel.handlePendingJoinLink(uri)
+                }
+                else -> {
+                    viewModel.loadExternalTintReport(this, uri)
+                }
             }
         }
     }
@@ -169,6 +181,8 @@ fun MainAppRoot(viewModel: StockViewModel) {
     }
 
     val isAuthed by viewModel.isAuthed.collectAsState()
+    val activeTeam by viewModel.activeTeam.collectAsState()
+    val pendingJoinCode by viewModel.pendingJoinCode.collectAsState()
     val currentScreen by viewModel.currentScreen.collectAsState()
     val currentTab by viewModel.currentTab.collectAsState()
     val isAdmin by viewModel.isAdmin.collectAsState()
@@ -194,6 +208,7 @@ fun MainAppRoot(viewModel: StockViewModel) {
     if (availableUpdate != null) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { viewModel.dismissUpdateDialog(availableUpdate.info.tagName) },
+            shape = RoundedCornerShape(AstryxTokens.RadiusPage),
             icon = {
                 Icon(
                     imageVector = Icons.Default.SystemUpdate,
@@ -202,7 +217,10 @@ fun MainAppRoot(viewModel: StockViewModel) {
                 )
             },
             title = {
-                Text(text = "New Update Available (${availableUpdate.info.tagName})")
+                Text(
+                    text = "New Update Available (${availableUpdate.info.tagName})",
+                    style = MaterialTheme.typography.titleLarge
+                )
             },
             text = {
                 androidx.compose.foundation.layout.Column {
@@ -220,25 +238,24 @@ fun MainAppRoot(viewModel: StockViewModel) {
                 }
             },
             confirmButton = {
-                androidx.compose.material3.Button(
+                AstryxButton(
+                    text = "Install Now",
+                    leadingIcon = Icons.Default.Download,
+                    variant = AstryxButtonVariant.Primary,
+                    size = AstryxButtonSize.Sm,
                     onClick = {
                         viewModel.dismissUpdateDialog(availableUpdate.info.tagName)
                         viewModel.startDownloadAndInstall(availableUpdate.info.apkDownloadUrl)
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Install Now (1 Tap)")
-                }
+                    }
+                )
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(
-                    onClick = { viewModel.dismissUpdateDialog(availableUpdate.info.tagName) },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text("Later")
-                }
+                AstryxButton(
+                    text = "Later",
+                    variant = AstryxButtonVariant.Ghost,
+                    size = AstryxButtonSize.Sm,
+                    onClick = { viewModel.dismissUpdateDialog(availableUpdate.info.tagName) }
+                )
             }
         )
     }
@@ -259,32 +276,36 @@ fun MainAppRoot(viewModel: StockViewModel) {
         }
     }
 
-    LaunchedEffect(isAuthed, isDailyReminderEnabled) {
+    LaunchedEffect(isAuthed, activeTeam?.id, isDailyReminderEnabled) {
         if (isAuthed) {
-            viewModel.ensureRealtimeConnected()
-            viewModel.refreshCurrentUserRole()
-            if (isDailyReminderEnabled) {
-                DailyReminderScheduler.ensureScheduled(context)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    !DailyReminderScheduler.hasNotificationPermission(context) &&
-                    !DailyReminderScheduler.wasPermissionPrompted(context)
-                ) {
-                    DailyReminderScheduler.markPermissionPrompted(context)
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            if (activeTeam != null) {
+                viewModel.ensureRealtimeConnected()
+                if (isDailyReminderEnabled) {
+                    DailyReminderScheduler.ensureScheduled(context)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !DailyReminderScheduler.hasNotificationPermission(context) &&
+                        !DailyReminderScheduler.wasPermissionPrompted(context)
+                    ) {
+                        DailyReminderScheduler.markPermissionPrompted(context)
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
                 }
             }
+            viewModel.refreshCurrentUserRole()
         }
     }
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner, isAuthed) {
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, isAuthed, activeTeam?.id) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
                     viewModel.checkForUpdatesOnResume()
                     if (isAuthed) {
-                        viewModel.ensureRealtimeConnected()
-                        viewModel.reloadFromDatabase(showToast = false)
+                        if (activeTeam != null) {
+                            viewModel.ensureRealtimeConnected()
+                            viewModel.reloadFromDatabase(showToast = false)
+                        }
                         viewModel.refreshCurrentUserRole()
                     }
                 }
@@ -300,7 +321,7 @@ fun MainAppRoot(viewModel: StockViewModel) {
         }
     }
 
-    BackHandler(enabled = isAuthed && (currentScreen !is CurrentScreen.Main || currentTab != NavigationTab.HOME)) {
+    BackHandler(enabled = isAuthed && activeTeam != null && (currentScreen !is CurrentScreen.Main || currentTab != NavigationTab.HOME)) {
         val handled = viewModel.navigateBack()
         if (!handled && currentTab != NavigationTab.HOME) {
             viewModel.navigateTo(NavigationTab.HOME)
@@ -310,6 +331,47 @@ fun MainAppRoot(viewModel: StockViewModel) {
     if (!isAuthed) {
         AuthGateScreen(viewModel = viewModel)
         return
+    }
+
+    if (activeTeam == null) {
+        TeamGateScreen(viewModel = viewModel)
+        return
+    }
+
+    pendingJoinCode?.takeIf { it.isNotBlank() }?.let { inviteCode ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.dismissPendingJoinCode() },
+            shape = RoundedCornerShape(AstryxTokens.RadiusPage),
+            title = {
+                Text(
+                    text = "Join Invited Team?",
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Text(
+                    text = "You opened an invite link for team code $inviteCode. Joining switches your active workspace and clears local cached items from ${activeTeam?.name ?: "the current team"}.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                AstryxButton(
+                    text = "Join Team",
+                    variant = AstryxButtonVariant.Primary,
+                    size = AstryxButtonSize.Sm,
+                    onClick = { viewModel.joinTeam(inviteCode) }
+                )
+            },
+            dismissButton = {
+                AstryxButton(
+                    text = "Dismiss",
+                    variant = AstryxButtonVariant.Ghost,
+                    size = AstryxButtonSize.Sm,
+                    onClick = { viewModel.dismissPendingJoinCode() }
+                )
+            }
+        )
     }
 
     val navBarStyle by viewModel.navBarStyle.collectAsState()
@@ -356,10 +418,11 @@ fun MainAppRoot(viewModel: StockViewModel) {
                         )
                     )
 
+                    val ext = LocalExtendedColors.current
                     val navBarContent: @Composable () -> Unit = {
                         NavigationBar(
                             modifier = if (navBarStyle == "floating_pill") Modifier.padding(4.dp) else Modifier,
-                            containerColor = if (navBarStyle == "floating_pill") Color.Transparent else MaterialTheme.colorScheme.surface,
+                            containerColor = if (navBarStyle == "floating_pill") Color.Transparent else ext.surfaceElevated,
                             tonalElevation = 0.dp
                         ) {
                             tabs.forEach { spec ->
@@ -375,26 +438,38 @@ fun MainAppRoot(viewModel: StockViewModel) {
                                         viewModel.navigateTo(spec.tab)
                                     },
                                     icon = {
-                                        if (spec.tab == NavigationTab.SETTINGS && isAdmin) {
-                                            BadgedBox(
-                                                badge = {
-                                                    Badge(
-                                                        containerColor = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(6.dp)
-                                                    )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(AstryxTokens.RadiusElement))
+                                                .background(
+                                                    if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+                                                )
+                                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (spec.tab == NavigationTab.SETTINGS && isAdmin) {
+                                                BadgedBox(
+                                                    badge = {
+                                                        Badge(
+                                                            containerColor = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(6.dp)
+                                                        )
+                                                    }
+                                                ) {
+                                                    Icon(icon, contentDescription = spec.label)
                                                 }
-                                            ) {
+                                            } else {
                                                 Icon(icon, contentDescription = spec.label)
                                             }
-                                        } else {
-                                            Icon(icon, contentDescription = spec.label)
                                         }
                                     },
                                     label = {
                                         Text(
                                             text = spec.label,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            )
                                         )
                                     },
                                     colors = NavigationBarItemDefaults.colors(
@@ -418,10 +493,11 @@ fun MainAppRoot(viewModel: StockViewModel) {
                             contentAlignment = Alignment.Center
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(32.dp),
-                                tonalElevation = 6.dp,
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                shape = RoundedCornerShape(AstryxTokens.RadiusPage + 8.dp),
+                                tonalElevation = 0.dp,
+                                shadowElevation = 4.dp,
+                                color = ext.surfaceElevated.copy(alpha = 0.97f),
+                                border = BorderStroke(AstryxTokens.BorderWidth, ext.borderEmphasized)
                             ) {
                                 navBarContent()
                             }
@@ -430,9 +506,9 @@ fun MainAppRoot(viewModel: StockViewModel) {
                         androidx.compose.foundation.layout.Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surface)
+                                .background(ext.surfaceElevated)
                         ) {
-                            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(thickness = AstryxTokens.BorderWidth, color = ext.borderSubtle)
                             navBarContent()
                         }
                     }

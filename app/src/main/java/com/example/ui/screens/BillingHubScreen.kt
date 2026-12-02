@@ -63,6 +63,10 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.ui.NavigationTab
 import com.example.ui.StockViewModel
+import com.example.ui.components.AstryxBadge
+import com.example.ui.components.AstryxBadgeTone
+import com.example.ui.components.AstryxIconButton
+import com.example.ui.theme.AstryxTokens
 import com.example.ui.theme.LocalExtendedColors
 import com.example.util.ImageModelHelper
 import kotlinx.coroutines.Dispatchers
@@ -246,47 +250,21 @@ fun BillingHubScreen(viewModel: StockViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 // Notification Bell with Red Numeric Badge
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            if (lowStockCount > 0) {
-                                viewModel.inStockOnly.value = false
-                                viewModel.requestedStockStatusFilter.value = "low"
-                                viewModel.navigateTo(NavigationTab.ITEMS)
-                            } else {
-                                viewModel.showToast("All inventory levels are healthy")
-                            }
-                        }
-                        .testTag("billing_notifications_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Notifications,
-                        contentDescription = "Stock Alerts",
-                        tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    if (lowStockCount > 0 && lowStockAlertsEnabled) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = (-6).dp, y = 6.dp)
-                                .size(18.dp)
-                                .clip(CircleShape)
-                                .background(ext.danger),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (lowStockCount > 99) "99" else "$lowStockCount",
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                AstryxIconButton(
+                    icon = Icons.Outlined.Notifications,
+                    contentDescription = "Stock Alerts",
+                    badgeCount = if (lowStockAlertsEnabled) lowStockCount else 0,
+                    modifier = Modifier.testTag("billing_notifications_button"),
+                    onClick = {
+                        if (lowStockCount > 0) {
+                            viewModel.inStockOnly.value = false
+                            viewModel.requestedStockStatusFilter.value = "low"
+                            viewModel.navigateTo(NavigationTab.ITEMS)
+                        } else {
+                            viewModel.showToast("All inventory levels are healthy")
                         }
                     }
-                }
+                )
 
                 // Store Profile Avatar
                 Box(
@@ -362,13 +340,13 @@ fun BillingHubScreen(viewModel: StockViewModel) {
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(AstryxTokens.RadiusElement),
                     color = containerColor,
-                    border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
-                    tonalElevation = if (isSelected) 2.dp else 0.dp,
+                    border = BorderStroke(if (isSelected) 1.5.dp else AstryxTokens.BorderWidth, borderColor),
+                    tonalElevation = 0.dp,
                     modifier = Modifier
                         .height(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(AstryxTokens.RadiusElement))
                         .clickable { viewModel.setBillingKhataSubTab(spec.index) }
                         .testTag(spec.testTag)
                 ) {
@@ -391,25 +369,19 @@ fun BillingHubScreen(viewModel: StockViewModel) {
                             )
                             Text(
                                 text = spec.label,
-                                fontSize = 13.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                ),
                                 color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
                             )
                             if (spec.count != null) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                    border = if (isSelected) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
-                                ) {
-                                    Text(
-                                        text = "${spec.count}",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                    )
-                                }
+                                AstryxBadge(
+                                    text = "${spec.count}",
+                                    tone = if (isSelected) AstryxBadgeTone.Accent else AstryxBadgeTone.Neutral,
+                                    pillShape = true
+                                )
                             }
                         }
                         if (isSelected) {
@@ -426,7 +398,7 @@ fun BillingHubScreen(viewModel: StockViewModel) {
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 1.dp)
+        HorizontalDivider(color = ext.borderSubtle, thickness = AstryxTokens.BorderWidth)
 
         // Body Content
         Box(
