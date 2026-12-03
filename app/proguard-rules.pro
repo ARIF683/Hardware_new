@@ -28,3 +28,12 @@
     public static int d(...);
     public static int i(...);
 }
+
+# Keep ML Kit Document Scanner, ML Kit Common & Firebase ComponentRegistrars intact under R8
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_document_scanner.** { *; }
+-keep class com.google.android.gms.internal.mlkit_common.** { *; }
+-keep class * implements com.google.firebase.components.ComponentRegistrar { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.internal.mlkit_vision_document_scanner.**
+

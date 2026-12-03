@@ -379,4 +379,53 @@ class BillScannerEnhancementTest {
 
         GeminiBillScanner.setSavedCustomApiKey(context, "")
     }
+
+    @Test
+    fun `smartScanHelper returns unavailable and triggers fallback cleanly without crashing`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val availability = com.example.util.SmartScanHelper.checkAvailability(context)
+        assertTrue(availability is com.example.util.SmartScanHelper.Availability.Unavailable)
+
+        val controller = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        val activity = controller.get()
+        var fallbackReason: String? = null
+        var intentSenderCalled = false
+
+        com.example.util.SmartScanHelper.requestStartScanIntent(
+            activity = activity,
+            onIntentSenderReady = { intentSenderCalled = true },
+            onFallbackRequired = { reason -> fallbackReason = reason }
+        )
+
+        assertFalse(intentSenderCalled)
+        assertNotNull(fallbackReason)
+        assertTrue(com.example.util.SmartScanHelper.extractScannedUrisSafely(null).isEmpty())
+        assertTrue(com.example.util.SmartScanHelper.extractScannedUrisSafely(android.content.Intent()).isEmpty())
+    }
+
+    @Test
+    fun `smartScanHelper detects available document scanner when modern Play Services resolves intent`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
+
+        val gmsPackage = android.content.pm.PackageInfo().apply {
+            packageName = com.example.util.SmartScanHelper.GMS_PACKAGE
+            longVersionCode = com.example.util.SmartScanHelper.MIN_GMS_VERSION_FOR_DOCSCAN + 1000L
+        }
+        shadowPm.installPackage(gmsPackage)
+
+        val activityInfo = android.content.pm.ActivityInfo().apply {
+            packageName = com.example.util.SmartScanHelper.GMS_PACKAGE
+            name = "com.google.android.gms.mlkit.docscan.ui.DocumentScanningActivity"
+        }
+        val resolveInfo = android.content.pm.ResolveInfo().apply {
+            this.activityInfo = activityInfo
+        }
+        val scanIntent = android.content.Intent(com.example.util.SmartScanHelper.ACTION_SCAN_DOCUMENT)
+            .setPackage(com.example.util.SmartScanHelper.GMS_PACKAGE)
+        shadowPm.addResolveInfoForIntent(scanIntent, resolveInfo)
+
+        val availability = com.example.util.SmartScanHelper.checkAvailability(context)
+        assertTrue(availability is com.example.util.SmartScanHelper.Availability.Available)
+    }
 }

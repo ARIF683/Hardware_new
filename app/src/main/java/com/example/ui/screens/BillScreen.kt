@@ -131,10 +131,8 @@ import androidx.core.content.FileProvider
 import com.example.util.BillAliasManager
 import com.example.util.GeminiBillScanner
 import com.example.util.ParsedBillResult
+import com.example.util.SmartScanHelper
 import com.example.util.rememberAppHaptics
-import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
-import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
-import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -290,8 +288,7 @@ fun BillScreen(viewModel: StockViewModel) {
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
-            val scannedUris = scanResult?.pages?.map { it.imageUri }.orEmpty()
+            val scannedUris = SmartScanHelper.extractScannedUrisSafely(result.data)
             if (scannedUris.isNotEmpty()) {
                 if (!appendNextCapture) {
                     imageUris.clear()
@@ -301,6 +298,8 @@ fun BillScreen(viewModel: StockViewModel) {
                 imageUri = imageUris.firstOrNull()
                 photoBitmap = null
                 startMultiPageScan(imageUris.toList())
+            } else {
+                appendNextCapture = false
             }
         } else {
             appendNextCapture = false
@@ -322,6 +321,40 @@ fun BillScreen(viewModel: StockViewModel) {
             startMultiPageScan(imageUris.toList())
         } else {
             appendNextCapture = false
+        }
+    }
+
+    // Standard single-image fallback if a custom ROM/emulator lacks Photo Picker
+    val fallbackGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            if (!appendNextCapture) {
+                imageUris.clear()
+            }
+            appendNextCapture = false
+            imageUris.add(uri)
+            imageUri = imageUris.firstOrNull()
+            photoBitmap = null
+            startMultiPageScan(imageUris.toList())
+        } else {
+            appendNextCapture = false
+        }
+    }
+
+    fun launchGalleryPicker(append: Boolean = false) {
+        appendNextCapture = append
+        try {
+            galleryLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        } catch (_: Throwable) {
+            try {
+                fallbackGalleryLauncher.launch("image/*")
+            } catch (t: Throwable) {
+                appendNextCapture = false
+                viewModel.showToast("Gallery unavailable: ${t.message ?: "no image picker found"}")
+            }
         }
     }
 
@@ -352,9 +385,9 @@ fun BillScreen(viewModel: StockViewModel) {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", cacheFile)
             cameraTargetUri.value = uri
             cameraLauncher.launch(uri)
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             appendNextCapture = false
-            viewModel.showToast("Camera error: ${e.message}")
+            viewModel.showToast("Camera error: ${t.message ?: "unable to launch camera"}")
         }
     }
 
@@ -369,33 +402,43 @@ fun BillScreen(viewModel: StockViewModel) {
         }
     }
 
+    fun launchCameraWithPermission(append: Boolean = false) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            launchCameraHighRes(append = append)
+        } else {
+            appendNextCapture = append
+            try {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            } catch (t: Throwable) {
+                appendNextCapture = false
+                viewModel.showToast("Camera permission error: ${t.message}")
+            }
+        }
+    }
+
     fun launchSmartDocumentScanner(append: Boolean = false) {
         val activity = context.findActivity()
         if (activity == null) {
-            viewModel.showToast("Smart Scanner unavailable in preview; use Take Photo or Gallery.")
+            viewModel.showToast("Smart Scanner unavailable here; opening Camera instead.")
+            launchCameraWithPermission(append = append)
             return
         }
         appendNextCapture = append
-        val options = GmsDocumentScannerOptions.Builder()
-            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
-            .setGalleryImportAllowed(true)
-            .setPageLimit(6)
-            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
-            .build()
-        GmsDocumentScanning.getClient(options)
-            .getStartScanIntent(activity)
-            .addOnSuccessListener { intentSender ->
+        SmartScanHelper.requestStartScanIntent(
+            activity = activity,
+            onIntentSenderReady = { intentSender ->
                 try {
                     documentScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
-                } catch (e: Exception) {
-                    appendNextCapture = false
-                    viewModel.showToast("Smart Scanner unavailable (${e.message}). Try Take Photo.")
+                } catch (_: Throwable) {
+                    viewModel.showToast("Smart Scanner unavailable; opening high-res Camera instead.")
+                    launchCameraWithPermission(append = append)
                 }
+            },
+            onFallbackRequired = { reason ->
+                viewModel.showToast("$reason — opening high-res Camera instead.")
+                launchCameraWithPermission(append = append)
             }
-            .addOnFailureListener {
-                appendNextCapture = false
-                viewModel.showToast("Smart Scanner needs Google Play Services. Use Take Photo or Gallery instead.")
-            }
+        )
     }
 
     if (showApiKeyDialog) {
@@ -860,14 +903,7 @@ fun BillScreen(viewModel: StockViewModel) {
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 OutlinedButton(
-                                    onClick = {
-                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                            launchCameraHighRes(append = false)
-                                        } else {
-                                            appendNextCapture = false
-                                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                        }
-                                    },
+                                    onClick = { launchCameraWithPermission(append = false) },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .weight(1f)
@@ -879,12 +915,7 @@ fun BillScreen(viewModel: StockViewModel) {
                                 }
 
                                 OutlinedButton(
-                                    onClick = {
-                                        appendNextCapture = false
-                                        galleryLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
+                                    onClick = { launchGalleryPicker(append = false) },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .weight(1f)
@@ -1019,24 +1050,12 @@ fun BillScreen(viewModel: StockViewModel) {
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     AssistChip(
-                                        onClick = {
-                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                                launchCameraHighRes(append = true)
-                                            } else {
-                                                appendNextCapture = true
-                                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                            }
-                                        },
+                                        onClick = { launchCameraWithPermission(append = true) },
                                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
                                         label = { Text("Add Page (Cam)", fontSize = 11.sp) }
                                     )
                                     AssistChip(
-                                        onClick = {
-                                            appendNextCapture = true
-                                            galleryLauncher.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                            )
-                                        },
+                                        onClick = { launchGalleryPicker(append = true) },
                                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
                                         label = { Text("Add Page (Gallery)", fontSize = 11.sp) }
                                     )
