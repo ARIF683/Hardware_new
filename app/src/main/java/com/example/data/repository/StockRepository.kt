@@ -71,7 +71,10 @@ data class BillRowData(
     val sellingPrice: Double = 0.0,
     val updateSellingPrice: Boolean = false,
     val packSize: String = "",
-    val confidence: String = "auto"
+    val confidence: String = "auto",
+    val rawParticulars: String = "",
+    val reportedAmount: Double = 0.0,
+    val mathMismatch: Boolean = false
 )
 
 

@@ -1,7 +1,12 @@
 package com.example.util
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
 import android.util.Base64
+import androidx.exifinterface.media.ExifInterface
 import com.example.BuildConfig
 import com.example.data.model.Item
 import com.example.data.repository.BillRowData
@@ -14,7 +19,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class ParsedBillItem(
     val particulars: String,
@@ -25,7 +34,10 @@ data class ParsedBillItem(
     val unit: String = "pcs",
     val category: String = "",
     var matchedItem: Item? = null,
-    var confidence: String = "auto" // "high", "medium", "new"
+    var confidence: String = "auto", // "high", "medium", "new", "low"
+    val rawParticulars: String = particulars,
+    val reportedAmount: Double = amount,
+    val mathMismatch: Boolean = false
 )
 
 data class ParsedBillResult(
@@ -35,13 +47,39 @@ data class ParsedBillResult(
     val totalAmount: Double,
     val itemsSubtotal: Double = totalAmount,
     val previousBalance: Double = 0.0,
-    val items: List<ParsedBillItem>
+    val items: List<ParsedBillItem>,
+    val discountAmount: Double = 0.0,
+    val gstAmount: Double = 0.0,
+    val otherCharges: Double = 0.0,
+    val roundOff: Double = 0.0,
+    val taxInclusive: Boolean = false,
+    val computedItemsTotal: Double = items.sumOf { it.quantity * it.rate },
+    val hasMathDiscrepancy: Boolean = false,
+    val mathWarning: String = "",
+    val verificationPasses: Int = 1
 )
 
 object GeminiBillScanner {
+    private const val MAX_IMAGE_DIMENSION = 2400
+    private const val JPEG_QUALITY = 92
+    private const val MAX_CATALOG_ITEMS_IN_PROMPT = 450
+    private const val MAX_CATALOG_PROMPT_CHARS = 30_000
+
+    private val FRACTION_HALF_REGEX = Regex("\\b1/2\\b")
+    private val FRACTION_QUARTER_REGEX = Regex("\\b1/4\\b")
+    private val FRACTION_THREE_QUARTER_REGEX = Regex("\\b3/4\\b")
+    private val VOL_ML_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*(?:ml|milliliters?|millilitres?)\\b", RegexOption.IGNORE_CASE)
+    private val VOL_L_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*(?:ltrs?|liters?|litres?|l)\\b", RegexOption.IGNORE_CASE)
+    private val WT_G_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*(?:gms?|grams?|g)\\b", RegexOption.IGNORE_CASE)
+    private val WT_KG_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*(?:kgs?|kilos?|kilograms?)\\b", RegexOption.IGNORE_CASE)
+    private val DIM_MM_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*mm\\b", RegexOption.IGNORE_CASE)
+    private val DIM_INCH_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*(?:inch|inches|in|\")(?:\\b|\\s|$)", RegexOption.IGNORE_CASE)
+    private val TOKEN_SPLIT_REGEX = Regex("[\\s\\-_/,\"()]+")
+    private val PACK_ONLY_TOKEN_REGEX = Regex("^\\d+(?:\\.\\d+)?(?:ml|l|ltr|litre|liter|g|gm|kg|mm|cm|in|inch)?$")
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(60, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
@@ -66,24 +104,125 @@ object GeminiBillScanner {
     internal var customClientOverride: OkHttpClient? = null
     private fun activeClient(): OkHttpClient = customClientOverride ?: client
 
-    fun bitmapToBase64(bitmap: Bitmap): String {
+    /**
+     * Decodes an image Uri safely with subsampling (avoiding OOM on 12MP–50MP photos),
+     * applies EXIF rotation/flip so sideways/upside-down captures are upright for OCR,
+     * and scales down cleanly to at most [maxDim] px on the longest side.
+     */
+    fun loadOrientedBitmap(context: Context, uri: Uri, maxDim: Int = MAX_IMAGE_DIMENSION): Bitmap? {
+        return try {
+            val orientation = context.contentResolver.openInputStream(uri)?.use { exifStream ->
+                try {
+                    ExifInterface(exifStream).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                } catch (_: Exception) {
+                    ExifInterface.ORIENTATION_NORMAL
+                }
+            } ?: ExifInterface.ORIENTATION_NORMAL
+
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            }
+
+            var inSampleSize = 1
+            if (boundsOpts.outWidth > maxDim || boundsOpts.outHeight > maxDim) {
+                val halfW = boundsOpts.outWidth / 2
+                val halfH = boundsOpts.outHeight / 2
+                while ((halfW / inSampleSize) >= maxDim && (halfH / inSampleSize) >= maxDim) {
+                    inSampleSize *= 2
+                }
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply {
+                this.inSampleSize = inSampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: return null
+
+            val oriented = applyExifOrientation(decoded, orientation)
+            if (oriented !== decoded && !decoded.isRecycled) {
+                decoded.recycle()
+            }
+
+            val longest = max(oriented.width, oriented.height)
+            if (longest > maxDim && maxDim > 0) {
+                val scale = maxDim.toFloat() / longest.toFloat()
+                val targetW = max(1, (oriented.width * scale).roundToInt())
+                val targetH = max(1, (oriented.height * scale).roundToInt())
+                val scaled = Bitmap.createScaledBitmap(oriented, targetW, targetH, true)
+                if (scaled !== oriented && !oriented.isRecycled) {
+                    oriented.recycle()
+                }
+                scaled
+            } else {
+                oriented
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("GeminiBillScanner", "Failed loading oriented bitmap for $uri: ${e.message}")
+            null
+        }
+    }
+
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        return try {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } catch (_: Exception) {
+            bitmap
+        }
+    }
+
+    fun bitmapToBase64(bitmap: Bitmap): String = bitmapToBase64(bitmap, MAX_IMAGE_DIMENSION, JPEG_QUALITY)
+
+    fun bitmapToBase64(
+        bitmap: Bitmap,
+        maxDim: Int = MAX_IMAGE_DIMENSION,
+        quality: Int = JPEG_QUALITY
+    ): String {
         val baos = ByteArrayOutputStream()
-        // If image is very large, downscale slightly so network transfer is fast and within limits
-        val maxDim = 1600
         val scale = minOf(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height, 1.0f)
         val scaledBitmap = if (scale < 1.0f) {
-            Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt(), (bitmap.height * scale).toInt(), true)
+            Bitmap.createScaledBitmap(
+                bitmap,
+                max(1, (bitmap.width * scale).roundToInt()),
+                max(1, (bitmap.height * scale).roundToInt()),
+                true
+            )
         } else {
             bitmap
         }
-        scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 88, baos)
+        scaledBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+        if (scaledBitmap !== bitmap && !scaledBitmap.isRecycled) {
+            scaledBitmap.recycle()
+        }
         return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
     }
 
-    private fun customKeyStore(context: android.content.Context): com.example.data.auth.SecureTokenStore {
+    private fun customKeyStore(context: Context): com.example.data.auth.SecureTokenStore {
         val prefs = context.applicationContext.getSharedPreferences(
             "gemini_prefs",
-            android.content.Context.MODE_PRIVATE
+            Context.MODE_PRIVATE
         )
         return com.example.data.auth.SecureTokenStore(
             prefs = prefs,
@@ -93,11 +232,11 @@ object GeminiBillScanner {
         )
     }
 
-    fun getSavedCustomApiKey(context: android.content.Context): String {
+    fun getSavedCustomApiKey(context: Context): String {
         return customKeyStore(context).readToken()
     }
 
-    fun setSavedCustomApiKey(context: android.content.Context, key: String) {
+    fun setSavedCustomApiKey(context: Context, key: String) {
         val clean = key.trim()
         val store = customKeyStore(context)
         if (clean.isBlank()) {
@@ -107,7 +246,201 @@ object GeminiBillScanner {
         }
     }
 
-    suspend fun parseBill(bitmap: Bitmap, inventoryItems: List<Item>, context: android.content.Context? = null): ParsedBillResult = withContext(Dispatchers.IO) {
+    internal fun buildCompactCatalogReference(inventoryItems: List<Item>): String {
+        if (inventoryItems.isEmpty()) return "(No store items cataloged yet)"
+        val sb = StringBuilder()
+        var count = 0
+        for (item in inventoryItems) {
+            if (count >= MAX_CATALOG_ITEMS_IN_PROMPT) break
+            val metaParts = buildList {
+                if (item.size.isNotBlank()) add(item.size.trim())
+                if (item.brand.isNotBlank()) add(item.brand.trim())
+                if (item.type.isNotBlank()) add(item.type.trim())
+                if (item.code.isNotBlank()) add("code:${item.code.trim()}")
+            }
+            val aliasPart = item.aliases.trim().takeIf { it.isNotBlank() }?.let { " | aka:${it.take(48)}" }.orEmpty()
+            val line = "- ${item.name.trim()} [${metaParts.joinToString(" | ")}] (u:${item.unit.ifBlank { "pcs" }}, c:${item.cost.roundToInt()})$aliasPart\n"
+            if (sb.length + line.length > MAX_CATALOG_PROMPT_CHARS) break
+            sb.append(line)
+            count++
+        }
+        return sb.toString().trimEnd()
+    }
+
+    private fun buildSystemInstruction(
+        learnedAliasesPrompt: String,
+        inventoryReference: String
+    ): String = """
+You are an expert OCR, cash memo, and GST tax invoice parsing assistant specialized in Indian hardware, electrical, sanitary, plumbing, and paint retail stores.
+Carefully inspect all provided page image(s) of the supplier invoice, cash memo, or handwritten rough slip.
+
+CRITICAL HARDWARE & PAINT DOMAIN KNOWLEDGE (TRAINED RULES):
+1. Paint Shade Names & Romanized Abbreviations:
+   - "Phirozi" / "Firozi" / "Phyrozi" = Firozi Blue (Turquoise/Sky Blue paint shade). CRITICAL: NEVER misread "Phirozi" as "Primer" or "Pwireji"!
+   - "P.O. Red" / "P.O.red" / "P.O.RED" = Post Office Red (Bright Red synthetic enamel). CRITICAL: NEVER misread "P.O.red" as "R.oxeed" or "R.oxide"! The cursive 'P.O.' loops together.
+   - "Wild Purple" = Wild Purple paint shade
+   - "G.Brn" / "G. Brown" = Golden Brown paint shade
+   - "Wood Pr" / "Wood pr" = Wood Primer
+   - "Metal" / "Metal Pr" = Metal Primer / Enamel
+   - "R.oxeed" / "Red Oxide" / "R. Oxide" = Red Oxide Primer
+   - "Sparc Int" / "Sparc Interior" = Sparc Interior Emulsion
+   - "U/C Terracotta" = Undercoat / Unitint Terracotta
+   - "AB-2", "AB-11", "AB-17" = Paint Shade Codes
+   - "B.White" = Brilliant White, "Cowhite" = Commercial White
+   - "Pista" = Pista Green, "Bus Green", "Oxford Blue", "Smoke Grey", "Deep Orange"
+
+2. Size x Quantity Notation in Indian Paint/Hardware Slips:
+   - "1 x 6" or "1x6" = 1 Litre pack size × 6 cans (quantity = 6). If line amount is 1350, then rate = 225.0
+   - "500 x 8", "520 x 8", "1/2 x 8" = 500 ml pack size × 8 cans (quantity = 8). If line amount is 1320, rate = 165.0
+   - "20 x 1" = 20 Litre drum/bucket × 1 unit (quantity = 1)
+   - "200 x 10" = 200 ml pack size × 10 cans (quantity = 10)
+   - "4 x 4" = 4 Litre pack size × 4 cans (quantity = 4)
+
+3. Hardware, Electrical & Plumbing Terms:
+   - "35mm lock", "50mm lock", "65mm lock" = Padlocks
+   - "1\" Brush", "2\" Brush", "3\" Brush", "4\" Brush" = Paint Brushes (unit: pcs)
+   - "Mini Shower", "1\" Blade", "1/2\" Blade", "Kathi", "2\" C.H. Kathi", "Kathi Washer", "R. Checkball", "Level", "Tower Bolt", "15 m. Tape", "30 m. Tape", "1\" Socket", "Tester", "Tarbrush", "Piston Rod (Cr)"
+
+4. Financial & Arithmetic Verification Rules (CRITICAL):
+   - Always check every row's math: quantity × rate MUST equal line amount! If printed amount is clear and quantity is clear but rate looks smudged (or vice-versa), verify all digits visually from the bill image.
+   - Extract separately if present:
+     - itemsSubtotal: sum of line item amounts before GST/discount/previous dues
+     - discountAmount: trade/cash discount subtracted (positive number; 0 if none)
+     - gstAmount: total CGST + SGST / IGST tax added (0 if none or included)
+     - otherCharges: freight, transport, coolie, packing/loading charges (0 if none)
+     - roundOff: rounding adjustment (can be positive or negative, e.g. -0.45 or +0.50; 0 if none)
+     - taxInclusive: true if printed item rates already include GST
+     - previousBalance: carried-forward old khata dues added with '+' at the bottom (e.g. 2820 + 7736 = 10556 -> previousBalance = 7736.0)
+     - totalAmount: final net payable total printed at the bottom
+   - Provide `rawParticulars`: exact text as written on the bill before cleanup, AND `particulars`: cleaned readable product name with pack size.
+   - Provide `matchedItemName`: exact `name` from the Store Inventory Catalog ONLY if both product AND pack size match cleanly; otherwise "".
+
+$learnedAliasesPrompt
+
+STORE INVENTORY CATALOG FOR DIRECT MATCHING:
+$inventoryReference
+""".trimIndent()
+
+    internal fun buildBillResponseSchema(): JSONObject {
+        fun strProp(desc: String) = JSONObject().put("type", "STRING").put("description", desc)
+        fun numProp(desc: String) = JSONObject().put("type", "NUMBER").put("description", desc)
+        fun boolProp(desc: String) = JSONObject().put("type", "BOOLEAN").put("description", desc)
+
+        val itemProps = JSONObject().apply {
+            put("rawParticulars", strProp("Exact raw text printed/handwritten on this line before normalization"))
+            put("particulars", strProp("Cleaned product name including pack size"))
+            put("packSize", strProp("Pack size such as 1L, 500ml, 20L, 35mm, 2 inch"))
+            put("quantity", numProp("Numeric quantity of pieces/cans/units"))
+            put("rate", numProp("Purchase rate per individual unit"))
+            put("amount", numProp("Printed/written line total amount (rate * quantity)"))
+            put("unit", strProp("Unit such as pcs, can, drum, ltr, kg, mtr, box"))
+            put("category", strProp("Category such as Paints, Hardware, Electrical, Plumbing, General"))
+            put("matchedItemName", strProp("Exact matching item name from catalog, or empty string"))
+        }
+
+        val itemSchema = JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", itemProps)
+            put("required", JSONArray(listOf("particulars", "quantity", "rate", "amount", "unit")))
+        }
+
+        val rootProps = JSONObject().apply {
+            put("supplierName", strProp("Supplier or store name"))
+            put("billNumber", strProp("Invoice or cash memo number"))
+            put("date", strProp("Bill date in DD/MM/YYYY format if available"))
+            put("totalAmount", numProp("Final bill total printed on invoice/memo"))
+            put("itemsSubtotal", numProp("Subtotal of line items before GST/discount/previous dues"))
+            put("discountAmount", numProp("Trade/cash discount subtracted (0 if none)"))
+            put("gstAmount", numProp("Total GST/CGST+SGST/IGST added (0 if none)"))
+            put("otherCharges", numProp("Freight, packing, delivery charges added (0 if none)"))
+            put("roundOff", numProp("Round-off adjustment (0 if none)"))
+            put("taxInclusive", boolProp("True if unit rates already include GST"))
+            put("previousBalance", numProp("Previous carried-forward balance/dues (0 if none)"))
+            put("items", JSONObject().apply {
+                put("type", "ARRAY")
+                put("items", itemSchema)
+            })
+        }
+
+        return JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", rootProps)
+            put("required", JSONArray(listOf("supplierName", "billNumber", "date", "totalAmount", "itemsSubtotal", "items")))
+        }
+    }
+
+    internal fun buildRequestPayload(
+        systemPrompt: String,
+        userPrompt: String,
+        encodedImages: List<String>,
+        includeStrictSchema: Boolean = true,
+        includeSystemInstruction: Boolean = true
+    ): JSONObject {
+        val parts = JSONArray().apply {
+            put(
+                JSONObject().put(
+                    "text",
+                    if (includeSystemInstruction) userPrompt else "$systemPrompt\n\n$userPrompt"
+                )
+            )
+            encodedImages.forEachIndexed { idx, base64 ->
+                if (encodedImages.size > 1) {
+                    put(JSONObject().put("text", "Bill Page ${idx + 1} of ${encodedImages.size}:"))
+                }
+                put(
+                    JSONObject().put(
+                        "inlineData",
+                        JSONObject().apply {
+                            put("mimeType", "image/jpeg")
+                            put("data", base64)
+                        }
+                    )
+                )
+            }
+        }
+
+        val genConfig = JSONObject().apply {
+            put("temperature", 0.0)
+            put("responseMimeType", "application/json")
+            if (includeStrictSchema) {
+                put("responseSchema", buildBillResponseSchema())
+            }
+        }
+
+        return JSONObject().apply {
+            if (includeSystemInstruction) {
+                put(
+                    "systemInstruction",
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", systemPrompt))
+                    )
+                )
+            }
+            put(
+                "contents",
+                JSONArray().put(JSONObject().put("parts", parts))
+            )
+            put("generationConfig", genConfig)
+        }
+    }
+
+    suspend fun parseBill(
+        bitmap: Bitmap,
+        inventoryItems: List<Item>,
+        context: Context? = null
+    ): ParsedBillResult = parseBills(listOf(bitmap), inventoryItems, context, forceReverify = false)
+
+    suspend fun parseBills(
+        bitmaps: List<Bitmap>,
+        inventoryItems: List<Item>,
+        context: Context? = null,
+        forceReverify: Boolean = false
+    ): ParsedBillResult = withContext(Dispatchers.IO) {
+        if (bitmaps.isEmpty()) {
+            throw IllegalArgumentException("At least one bill image is required.")
+        }
+
         val customKey = if (context != null) {
             getSavedCustomApiKey(context).trim()
                 .takeIf { it.isNotBlank() && it != "MY_GEMINI_KEY" && it != "MY_GEMINI_API_KEY" }
@@ -123,118 +456,109 @@ object GeminiBillScanner {
         }
 
         val learnedAliasesPrompt = if (context != null) BillAliasManager.formatPromptAliases(context) else ""
+        val inventoryReference = buildCompactCatalogReference(inventoryItems)
+        val systemPrompt = buildSystemInstruction(learnedAliasesPrompt, inventoryReference)
+        val encodedImages = bitmaps.map { bitmapToBase64(it) }
+        val aliases = if (context != null) BillAliasManager.getAliases(context) else emptyMap()
 
-        // Build inventory reference string for in-context grounding
-        val inventoryReference = inventoryItems.take(200).joinToString("\n") { item ->
-            "- ${item.name} | Type: ${item.type} | Brand: ${item.brand} | Size: ${item.size} | Unit: ${item.unit} | Cost: ₹${item.cost} | Price: ₹${item.price} | Aliases: ${item.aliases}"
+        val pass1Prompt = if (encodedImages.size == 1) {
+            "Extract all header fields, taxes/discounts/dues, and every line item accurately from this bill image. Verify each row's qty × rate = amount and verify the subtotal against the printed total."
+        } else {
+            "This bill spans ${encodedImages.size} pages. Combine all line items across every page in reading order without duplicating overlapping rows, and extract the overall bill totals/GST/discounts/previous dues accurately."
         }
 
-        val prompt = """
-You are an expert OCR, cash memo, and invoice parsing assistant specialized in Indian hardware, electrical, sanitary, and paint retail stores.
-Carefully read and interpret this supplier invoice, cash memo, or handwritten rough receipt.
+        val pass1Raw = executeGeminiWithSchemaFallback(
+            systemPrompt = systemPrompt,
+            userPrompt = pass1Prompt,
+            encodedImages = encodedImages,
+            customKey = customKey,
+            userJwt = userJwt
+        )
 
-CRITICAL HARDWARE & PAINT DOMAIN KNOWLEDGE (TRAINED RULES):
-1. Paint Shade Names & Romanized Abbreviations:
-   - "Phirozi" / "Firozi" / "Phyrozi" = Firozi Blue (Turquoise/Sky Blue paint shade). CRITICAL: NEVER misread "Phirozi" as "Primer" or "Pwireji"!
-   - "P.O. Red" / "P.O.red" / "P.O.RED" = Post Office Red (Bright Red synthetic enamel). CRITICAL: NEVER misread "P.O.red" as "R.oxeed" or "R.oxide"! The cursive 'P.O.' loops together.
-   - "Wild Purple" = Wild Purple paint shade
-   - "G.Brn" / "G. Brown" = Golden Brown paint shade
-   - "Wood Pr" / "Wood pr" = Wood Primer
-   - "Metal" / "Metal Pr" = Metal Primer / Enamel
-   - "R.oxeed" / "Red Oxide" / "R. Oxide" = Red Oxide Primer
-   - "Sparc Int" / "Sparc Interior" = Sparc Interior Emulsion
-   - "U/C Terracotta" = Undercoat / Unitint Terracotta
-   - "AB-2", "AB-11", "AB-17" = Paint Shade Codes
-   - "B.White" = Brilliant White
-   - "Cowhite" = Commercial White
-   - "Pista" = Pista Green, "Bus Green", "Oxford Blue", "Smoke Grey", "Deep Orange"
+        val pass1Result = parseBillJsonResponse(
+            responseJsonText = pass1Raw,
+            inventoryItems = inventoryItems,
+            aliases = aliases,
+            verificationPasses = 1
+        )
 
-2. Size x Quantity Notation in Indian Paint/Hardware Slips:
-   - "1 x 6" or "1x6" = 1 Litre pack size × 6 cans (quantity = 6 cans). If total is 1350, then unit rate = 225.0
-   - "500 x 8", "520 x 8", "1/2 x 8" = 500 ml pack size × 8 cans (quantity = 8 cans). If total is 1320, unit rate = 165.0
-   - "20 x 1" = 20 Litre drum/bucket × 1 unit (quantity = 1 drum)
-   - "200 x 10" = 200 ml pack size × 10 cans (quantity = 10 cans)
-   - "4 x 4" = 4 Litre pack size × 4 cans (quantity = 4 cans)
+        val shouldVerifyPass2 = forceReverify || pass1Result.hasMathDiscrepancy
+        if (!shouldVerifyPass2 || pass1Result.items.isEmpty()) {
+            return@withContext pass1Result
+        }
 
-3. Hardware, Electrical & Plumbing Terms:
-   - "35mm lock", "50mm lock", "65mm lock" = Padlocks
-   - "1\" Brush", "2\" Brush", "3\" Brush", "4\" Brush" = Paint Brushes (unit: pcs)
-   - "Mini Shower" = Sanitary mini shower
-   - "1\" Blade", "1/2\" Blade" = Hacksaw / Cutting Blades
-   - "Kathi", "2\" C.H. Kathi", "1\" Kathi" = Kathi / Rod / Handle
-   - "Kathi Washer" = Washers
-   - "R. Checkball" = Rubber Check Ball
-   - "Level" = Water/Spirit Level tube
-   - "Tower Bolt", "3\" Tower bolt", "4\" Tower bolt", "5\" Tower bolt"
-   - "15 m. Tape", "30 m. Tape" = Measuring Tape
-   - "1\" Socket" = PVC / GI pipe socket
-   - "Tester" = Electrical Line Tester
-   - "Tarbrush" / "Tar brush" = Wire / Tar brush
-   - "Piston Rod (Cr)" = Chrome Piston Rod
+        // Targeted Pass 2 self-verification: feed discrepancies + original image(s) back to Gemini
+        return@withContext try {
+            val discrepancyDetails = buildDiscrepancyPrompt(pass1Result, pass1Raw)
+            val pass2Raw = executeGeminiWithSchemaFallback(
+                systemPrompt = systemPrompt,
+                userPrompt = discrepancyDetails,
+                encodedImages = encodedImages,
+                customKey = customKey,
+                userJwt = userJwt
+            )
+            val pass2Result = parseBillJsonResponse(
+                responseJsonText = pass2Raw,
+                inventoryItems = inventoryItems,
+                aliases = aliases,
+                verificationPasses = 2
+            )
 
-4. Calculation & Carryover Dues:
-   - If there is an items subtotal and a previous balance added with '+' (e.g. 2820 + 7736 = 10556), distinguish:
-     itemsSubtotal = sum of line items
-     previousBalance = 7736.0
-     totalAmount = 10556.0
-
-$learnedAliasesPrompt
-
-STORE INVENTORY CATALOG FOR DIRECT MATCHING:
-$inventoryReference
-
-Instructions:
-Extract supplierName, billNumber, date (format DD/MM/YYYY if possible), totalAmount, itemsSubtotal, previousBalance, and all line items.
-For each item, provide:
-- particulars: cleaned full product name with pack size (e.g. "Phirozi 1L" or "35mm Lock" or "P.O. Red 500ml")
-- packSize: e.g. "1L", "500ml", "20L", "35mm", "2 inch", "pcs"
-- quantity: number of individual pieces/cans received
-- rate: unit purchase cost per piece/can
-- amount: line total amount (rate * quantity)
-- unit: "can", "pcs", "drum", "mtr", "box", etc.
-- category: "Paints", "Hardware", "Electrical", "Plumbing", or "General"
-- matchedItemName: if this matches an item in the Store Inventory Catalog above, provide its exact name here.
-
-Return ONLY valid JSON in this exact structure:
-{
-  "supplierName": "string",
-  "billNumber": "string",
-  "date": "string",
-  "totalAmount": 0.0,
-  "itemsSubtotal": 0.0,
-  "previousBalance": 0.0,
-  "items": [
-    {
-      "particulars": "string",
-      "packSize": "string",
-      "quantity": 0.0,
-      "rate": 0.0,
-      "amount": 0.0,
-      "unit": "string",
-      "category": "string",
-      "matchedItemName": "string"
+            if (pass2Result.items.isNotEmpty() &&
+                errorScore(pass2Result) <= errorScore(pass1Result)
+            ) {
+                pass2Result
+            } else {
+                pass1Result.copy(verificationPasses = 2)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("GeminiBillScanner", "Pass 2 verification skipped after error: ${e.message}")
+            pass1Result
+        }
     }
-  ]
-}
-""".trimIndent()
 
-        val requestJson = JSONObject().apply {
-            put("contents", JSONArray().apply {
-                put(JSONObject().apply {
-                    put("parts", JSONArray().apply {
-                        put(JSONObject().put("text", prompt))
-                        put(JSONObject().put("inlineData", JSONObject().apply {
-                            put("mimeType", "image/jpeg")
-                            put("data", bitmapToBase64(bitmap))
-                        }))
-                    })
-                })
-            })
-            put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+    private fun executeGeminiWithSchemaFallback(
+        systemPrompt: String,
+        userPrompt: String,
+        encodedImages: List<String>,
+        customKey: String,
+        userJwt: String
+    ): String {
+        return try {
+            val strictPayload = buildRequestPayload(
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                encodedImages = encodedImages,
+                includeStrictSchema = true,
+                includeSystemInstruction = true
+            )
+            extractResponseJsonText(dispatchRequest(strictPayload, customKey, userJwt))
+        } catch (e: Exception) {
+            val msg = (e.message ?: "").lowercase(Locale.ROOT)
+            val isSchemaOrInstructionReject =
+                msg.contains("400") &&
+                    (msg.contains("responseschema") ||
+                        msg.contains("systeminstruction") ||
+                        msg.contains("unknown name") ||
+                        msg.contains("schema"))
+            if (!isSchemaOrInstructionReject) throw e
+
+            val compatPayload = buildRequestPayload(
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                encodedImages = encodedImages,
+                includeStrictSchema = false,
+                includeSystemInstruction = false
+            )
+            extractResponseJsonText(dispatchRequest(compatPayload, customKey, userJwt))
         }
+    }
 
-        // Prefer current stable multimodal models. Older IDs such as gemini-1.5-flash
-        // may no longer be available to the API project and return 404.
+    private fun dispatchRequest(
+        requestJson: JSONObject,
+        customKey: String,
+        userJwt: String
+    ): String {
         val candidateModels = listOf(
             "gemini-3.8-flash",
             "gemini-3.6-flash",
@@ -314,17 +638,16 @@ Return ONLY valid JSON in this exact structure:
             }
         }
 
-        if (responseStr == null) {
-            throw (lastException ?: Exception("Failed to get response from Gemini vision service."))
-        }
+        return responseStr ?: throw (lastException ?: Exception("Failed to get response from Gemini vision service."))
+    }
 
+    private fun extractResponseJsonText(responseStr: String): String {
         val root = JSONObject(responseStr)
         val candidates = root.optJSONArray("candidates") ?: throw Exception("No candidates in Gemini response.")
         val firstCandidate = candidates.optJSONObject(0) ?: throw Exception("Empty candidates list.")
         val content = firstCandidate.optJSONObject("content") ?: throw Exception("No content object.")
         val parts = content.optJSONArray("parts") ?: throw Exception("No parts array.")
 
-        // Collect non-thought text parts (some newer models include thought blocks)
         val textBuilder = StringBuilder()
         for (i in 0 until parts.length()) {
             val part = parts.optJSONObject(i) ?: continue
@@ -335,7 +658,6 @@ Return ONLY valid JSON in this exact structure:
             }
         }
         val text = if (textBuilder.isNotEmpty()) textBuilder.toString() else parts.optJSONObject(0)?.optString("text", "") ?: ""
-
         val trimmedText = text.trim()
         val withoutFences = if (trimmedText.startsWith("```")) {
             trimmedText.substringAfter("\n").substringBeforeLast("```").trim()
@@ -344,112 +666,341 @@ Return ONLY valid JSON in this exact structure:
         }
         val firstBrace = withoutFences.indexOf('{')
         val lastBrace = withoutFences.lastIndexOf('}')
-        val cleanJson = if (firstBrace != -1 && lastBrace != -1 && lastBrace > firstBrace) {
+        return if (firstBrace != -1 && lastBrace != -1 && lastBrace > firstBrace) {
             withoutFences.substring(firstBrace, lastBrace + 1)
         } else {
             withoutFences
         }
+    }
 
-        val billObj = JSONObject(cleanJson)
-        val supplierName = billObj.optString("supplierName", "")
-        val billNumber = billObj.optString("billNumber", "")
-        val date = billObj.optString("date", "")
-        val totalAmount = billObj.optDouble("totalAmount", 0.0)
-        val itemsSubtotal = billObj.optDouble("itemsSubtotal", totalAmount)
-        val previousBalance = billObj.optDouble("previousBalance", 0.0)
+    private fun JSONObject.safeDouble(key: String, default: Double = 0.0): Double {
+        if (!has(key) || isNull(key)) return default
+        val v = optDouble(key, Double.NaN)
+        return if (v.isNaN() || v.isInfinite()) default else v
+    }
+
+    internal fun parseBillJsonResponse(
+        responseJsonText: String,
+        inventoryItems: List<Item>,
+        aliases: Map<String, String> = emptyMap(),
+        verificationPasses: Int = 1
+    ): ParsedBillResult {
+        val billObj = JSONObject(responseJsonText)
+        val supplierName = billObj.optString("supplierName", "").trim()
+        val billNumber = billObj.optString("billNumber", "").trim()
+        val date = billObj.optString("date", "").trim()
+        val totalAmount = billObj.safeDouble("totalAmount", 0.0)
+        val rawItemsSubtotal = billObj.safeDouble("itemsSubtotal", -1.0)
+        val previousBalance = billObj.safeDouble("previousBalance", 0.0)
+        val discountAmount = abs(billObj.safeDouble("discountAmount", 0.0))
+        val gstAmount = billObj.safeDouble("gstAmount", 0.0).coerceAtLeast(0.0)
+        val otherCharges = billObj.safeDouble("otherCharges", 0.0)
+        val roundOff = billObj.safeDouble("roundOff", 0.0)
+        val taxInclusive = billObj.optBoolean("taxInclusive", false)
 
         val itemsArray = billObj.optJSONArray("items") ?: JSONArray()
         val billItems = mutableListOf<ParsedBillItem>()
-        val aliases = if (context != null) BillAliasManager.getAliases(context) else emptyMap()
 
         for (i in 0 until itemsArray.length()) {
-            val itemObj = itemsArray.getJSONObject(i)
-            val rawParticulars = itemObj.optString("particulars", "")
-            val cleanedParticulars = if (aliases.isNotEmpty()) BillAliasManager.applyAliases(rawParticulars, aliases) else rawParticulars
-            val quantity = itemObj.optDouble("quantity", 1.0)
-            val rate = itemObj.optDouble("rate", 0.0)
-            val amount = itemObj.optDouble("amount", quantity * rate)
-            val packSize = itemObj.optString("packSize", "")
-            val unit = itemObj.optString("unit", "pcs").ifBlank { "pcs" }
-            val category = itemObj.optString("category", "")
+            val itemObj = itemsArray.optJSONObject(i) ?: continue
+            val rawParticulars = itemObj.optString("rawParticulars", "")
+                .ifBlank { itemObj.optString("particulars", "") }
+                .trim()
+            val aiParticulars = itemObj.optString("particulars", rawParticulars).trim()
+            val cleanedParticulars = if (aliases.isNotEmpty()) {
+                BillAliasManager.applyAliases(aiParticulars, aliases)
+            } else {
+                aiParticulars
+            }
+
+            val quantity = itemObj.safeDouble("quantity", 1.0)
+            val rate = itemObj.safeDouble("rate", 0.0)
+            val reportedAmount = itemObj.safeDouble("amount", quantity * rate)
+            val calcAmount = quantity * rate
+            val lineTol = max(1.0, max(reportedAmount, calcAmount) * 0.02)
+            val lineMismatch = reportedAmount > 0.0 && abs(calcAmount - reportedAmount) > lineTol
+
+            val packSize = itemObj.optString("packSize", "").trim()
+            val unit = itemObj.optString("unit", "pcs").ifBlank { "pcs" }.trim()
+            val category = itemObj.optString("category", "").trim()
             val suggestedMatchName = itemObj.optString("matchedItemName", "").trim()
 
-            val parsedItem = ParsedBillItem(
-                particulars = cleanedParticulars,
-                quantity = quantity,
-                rate = rate,
-                amount = amount,
-                packSize = packSize,
-                unit = unit,
-                category = category
-            )
-
-            // Direct match from Gemini grounding or fuzzy match against store items
-            val matchedByAi = if (suggestedMatchName.isNotBlank()) {
+            // Verify AI suggestion doesn't violate pack-size constraints before blindly accepting
+            val candidateByAi = if (suggestedMatchName.isNotBlank()) {
                 inventoryItems.firstOrNull { it.name.trim().equals(suggestedMatchName, ignoreCase = true) }
             } else null
+            val aiMatchSizeConflict = candidateByAi != null &&
+                hasConflictingPackSize(cleanedParticulars, packSize, candidateByAi)
 
-            val matched = matchedByAi ?: findBestMatchingInventoryItem(cleanedParticulars, packSize, inventoryItems)
-            parsedItem.matchedItem = matched
-            parsedItem.confidence = when {
-                matched != null && (matched.name.equals(cleanedParticulars, true) || matchedByAi != null) -> "high"
+            val matched = if (candidateByAi != null && !aiMatchSizeConflict) {
+                candidateByAi
+            } else {
+                findBestMatchingInventoryItem(cleanedParticulars, packSize, inventoryItems)
+            }
+
+            val confidence = when {
+                lineMismatch -> "low"
+                matched != null && (matched.name.equals(cleanedParticulars, true) || (candidateByAi != null && !aiMatchSizeConflict)) -> "high"
                 matched != null -> "medium"
                 else -> "new"
             }
 
-            billItems.add(parsedItem)
+            billItems.add(
+                ParsedBillItem(
+                    particulars = cleanedParticulars,
+                    quantity = quantity,
+                    rate = rate,
+                    amount = reportedAmount.takeIf { it > 0.0 } ?: calcAmount,
+                    packSize = packSize,
+                    unit = unit,
+                    category = category,
+                    matchedItem = matched,
+                    confidence = confidence,
+                    rawParticulars = rawParticulars,
+                    reportedAmount = reportedAmount,
+                    mathMismatch = lineMismatch
+                )
+            )
         }
 
-        ParsedBillResult(
+        val computedItemsTotal = billItems.sumOf { it.quantity * it.rate }
+        val effectiveItemsSubtotal = if (rawItemsSubtotal >= 0.0) rawItemsSubtotal else {
+            if (totalAmount > 0.0 && previousBalance > 0.0 && discountAmount == 0.0 && gstAmount == 0.0) {
+                (totalAmount - previousBalance).coerceAtLeast(0.0)
+            } else {
+                totalAmount
+            }
+        }
+
+        val computedNetBeforePrev = computedItemsTotal - discountAmount + gstAmount + otherCharges + roundOff
+        val expectedNetFromGrand = if (totalAmount > 0.0) (totalAmount - previousBalance).coerceAtLeast(0.0) else 0.0
+
+        val subtotalMismatch = if (effectiveItemsSubtotal > 0.0 && billItems.isNotEmpty()) {
+            val subTol = max(2.0, effectiveItemsSubtotal * 0.02)
+            val directDiff = abs(computedItemsTotal - effectiveItemsSubtotal)
+            val netDiff = if (expectedNetFromGrand > 0.0) abs(computedNetBeforePrev - expectedNetFromGrand) else directDiff
+            directDiff > subTol && netDiff > subTol
+        } else if (expectedNetFromGrand > 0.0 && billItems.isNotEmpty()) {
+            val totTol = max(2.0, totalAmount * 0.02)
+            abs(computedNetBeforePrev - expectedNetFromGrand) > totTol
+        } else {
+            false
+        }
+
+        val mismatchedRowsCount = billItems.count { it.mathMismatch }
+        val hasMathDiscrepancy = subtotalMismatch || mismatchedRowsCount > 0
+
+        val warningParts = mutableListOf<String>()
+        if (mismatchedRowsCount > 0) {
+            warningParts.add("$mismatchedRowsCount row(s) have Qty × Rate ≠ Line Amount")
+        }
+        if (subtotalMismatch) {
+            val targetCompare = if (effectiveItemsSubtotal > 0.0) effectiveItemsSubtotal else expectedNetFromGrand
+            val diff = computedItemsTotal - targetCompare
+            val sign = if (diff >= 0) "+" else "-"
+            warningParts.add("Items sum ₹${computedItemsTotal.roundToInt()} differs from bill ₹${targetCompare.roundToInt()} ($sign₹${abs(diff).roundToInt()})")
+        }
+
+        return ParsedBillResult(
             supplierName = supplierName,
             billNumber = billNumber,
             date = date,
             totalAmount = totalAmount,
-            itemsSubtotal = itemsSubtotal,
+            itemsSubtotal = effectiveItemsSubtotal,
             previousBalance = previousBalance,
-            items = billItems
+            items = billItems,
+            discountAmount = discountAmount,
+            gstAmount = gstAmount,
+            otherCharges = otherCharges,
+            roundOff = roundOff,
+            taxInclusive = taxInclusive,
+            computedItemsTotal = computedItemsTotal,
+            hasMathDiscrepancy = hasMathDiscrepancy,
+            mathWarning = warningParts.joinToString(" • "),
+            verificationPasses = verificationPasses
         )
     }
 
-    private fun findBestMatchingInventoryItem(particulars: String, packSize: String, items: List<Item>): Item? {
-        if (items.isEmpty()) return null
-        val pClean = particulars.trim().uppercase()
-        val tokens = pClean.split(Regex("[\\s-_/,\"]+")).filter { it.length > 1 }
+    private fun errorScore(result: ParsedBillResult): Double {
+        val rowError = result.items.sumOf { item ->
+            if (item.reportedAmount > 0.0) abs((item.quantity * item.rate) - item.reportedAmount) else 0.0
+        }
+        val subtotalError = when {
+            result.itemsSubtotal > 0.0 -> abs(result.computedItemsTotal - result.itemsSubtotal)
+            result.totalAmount > 0.0 -> {
+                val net = result.computedItemsTotal - result.discountAmount + result.gstAmount + result.otherCharges + result.roundOff
+                abs(net - (result.totalAmount - result.previousBalance))
+            }
+            else -> 0.0
+        }
+        return rowError + subtotalError
+    }
+
+    private fun buildDiscrepancyPrompt(pass1: ParsedBillResult, pass1Json: String): String {
+        val sb = StringBuilder()
+        sb.appendLine("ARITHMETIC VERIFICATION FAILED ON INITIAL OCR EXTRACTION.")
+        sb.appendLine("Re-inspect the bill image(s) carefully digit by digit to fix misread quantities, rates, decimal points, or missing rows:")
+        pass1.items.forEachIndexed { idx, item ->
+            if (item.mathMismatch) {
+                val calc = item.quantity * item.rate
+                sb.appendLine("- Row ${idx + 1} ('${item.rawParticulars}'): qty ${item.quantity} × rate ${item.rate} = $calc, but bill amount read as ${item.reportedAmount}")
+            }
+        }
+        if (pass1.mathWarning.isNotBlank()) {
+            sb.appendLine("- Summary check: ${pass1.mathWarning}")
+        }
+        sb.appendLine()
+        sb.appendLine("Initial extracted JSON to check & correct:")
+        sb.appendLine(pass1Json)
+        sb.appendLine()
+        sb.appendLine("Check blurred digits (3 vs 8, 5 vs 6, 1 vs 7, 4 vs 9), 1x6 / 500x8 multipliers, missed lines, GST/discount, and return corrected JSON matching the schema.")
+        return sb.toString()
+    }
+
+    internal data class NormalizedPack(val kind: String, val value: Double)
+
+    internal fun extractPackTokens(text: String): List<NormalizedPack> {
+        if (text.isBlank()) return emptyList()
+        var clean = text.lowercase(Locale.ROOT)
+        clean = FRACTION_HALF_REGEX.replace(clean, "0.5")
+        clean = FRACTION_QUARTER_REGEX.replace(clean, "0.25")
+        clean = FRACTION_THREE_QUARTER_REGEX.replace(clean, "0.75")
+
+        val packs = mutableListOf<NormalizedPack>()
+        VOL_ML_REGEX.findAll(clean).forEach { m ->
+            m.groupValues[1].toDoubleOrNull()?.let { v ->
+                packs.add(NormalizedPack("VOL", v))
+            }
+        }
+        VOL_L_REGEX.findAll(clean).forEach { m ->
+            m.groupValues[1].toDoubleOrNull()?.let { v ->
+                // Special Indian shorthand: "500ml" is handled above; e.g. "0.5l" -> 500ml, "1l" -> 1000ml
+                packs.add(NormalizedPack("VOL", v * 1000.0))
+            }
+        }
+        WT_G_REGEX.findAll(clean).forEach { m ->
+            m.groupValues[1].toDoubleOrNull()?.let { v ->
+                packs.add(NormalizedPack("WT", v))
+            }
+        }
+        WT_KG_REGEX.findAll(clean).forEach { m ->
+            m.groupValues[1].toDoubleOrNull()?.let { v ->
+                packs.add(NormalizedPack("WT", v * 1000.0))
+            }
+        }
+        DIM_MM_REGEX.findAll(clean).forEach { m ->
+            m.groupValues[1].toDoubleOrNull()?.let { v ->
+                packs.add(NormalizedPack("MM", v))
+            }
+        }
+        DIM_INCH_REGEX.findAll(clean).forEach { m ->
+            m.groupValues[1].toDoubleOrNull()?.let { v ->
+                packs.add(NormalizedPack("INCH", v))
+            }
+        }
+        return packs.distinct()
+    }
+
+    private fun hasConflictingPackSize(particulars: String, packSize: String, item: Item): Boolean {
+        val queryPacks = extractPackTokens("$particulars $packSize")
+        val itemPacks = extractPackTokens("${item.name} ${item.size}")
+        if (queryPacks.isEmpty() || itemPacks.isEmpty()) return false
+        for (qp in queryPacks) {
+            val sameKind = itemPacks.filter { it.kind == qp.kind }
+            if (sameKind.isNotEmpty() && sameKind.none { abs(it.value - qp.value) < 0.01 }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun findBestMatchingInventoryItem(
+        particulars: String,
+        packSize: String,
+        items: List<Item>
+    ): Item? {
+        if (items.isEmpty() || particulars.isBlank()) return null
+        val pClean = particulars.trim().uppercase(Locale.ROOT)
+        val rawTokens = pClean.split(TOKEN_SPLIT_REGEX).filter { it.length > 1 }
+        val nameTokens = rawTokens.filterNot { PACK_ONLY_TOKEN_REGEX.matches(it.lowercase(Locale.ROOT)) }
+        val queryPacks = extractPackTokens("$particulars $packSize")
 
         var bestScore = 0
         var bestItem: Item? = null
 
         for (item in items) {
             var score = 0
-            val nameUpper = item.name.uppercase()
-            val codeUpper = item.code.uppercase()
-            val aliasesUpper = item.aliases.uppercase()
-            val sizeUpper = item.size.uppercase()
+            val nameUpper = item.name.trim().uppercase(Locale.ROOT)
+            val codeUpper = item.code.trim().uppercase(Locale.ROOT)
+            val barcodeUpper = item.barcode.trim().uppercase(Locale.ROOT)
+            val aliasEntries = item.aliases.split(",", ";", "\n")
+                .map { it.trim().uppercase(Locale.ROOT) }
+                .filter { it.isNotBlank() }
+            val aliasesUpper = item.aliases.uppercase(Locale.ROOT)
+            val sizeUpper = item.size.uppercase(Locale.ROOT)
 
-            if (nameUpper == pClean || codeUpper == pClean) {
+            if (nameUpper == pClean || codeUpper == pClean || (barcodeUpper.isNotBlank() && barcodeUpper == pClean)) {
                 score += 100
-            } else if (nameUpper.contains(pClean) || pClean.contains(nameUpper)) {
+            } else if (aliasEntries.any { it == pClean }) {
+                score += 85
+            } else if (nameUpper.contains(pClean) || (nameUpper.length >= 4 && pClean.contains(nameUpper))) {
                 score += 70
             } else if (aliasesUpper.contains(pClean)) {
-                score += 65
+                score += 60
             } else {
-                for (token in tokens) {
-                    if (nameUpper.contains(token) || aliasesUpper.contains(token)) {
-                        score += 20
+                val searchTokens = if (nameTokens.isNotEmpty()) nameTokens else rawTokens
+                val itemWords = "$nameUpper $aliasesUpper ${item.brand.uppercase(Locale.ROOT)}"
+                    .split(TOKEN_SPLIT_REGEX)
+                    .filter { it.length > 1 }
+                var matchedTokens = 0
+                for (token in searchTokens) {
+                    val directHit = nameUpper.contains(token) || aliasesUpper.contains(token)
+                    val fuzzyHit = !directHit && token.length >= 4 && itemWords.any { iw ->
+                        iw.length >= 4 && abs(iw.length - token.length) <= 1 &&
+                            ItemSearchMatcher.levenshtein(token.lowercase(Locale.ROOT), iw.lowercase(Locale.ROOT)) <= 1
                     }
+                    if (directHit) {
+                        score += 22
+                        matchedTokens++
+                    } else if (fuzzyHit) {
+                        score += 14
+                        matchedTokens++
+                    }
+                }
+                if (searchTokens.isNotEmpty() && matchedTokens == searchTokens.size) {
+                    score += 18
                 }
             }
 
-            // Pack size bonus
-            if (packSize.isNotBlank() && sizeUpper.isNotBlank()) {
-                val cleanPack = packSize.uppercase().replace(" ", "")
+            // Canonical Pack-Size Awareness (rewards exact size match, penalizes wrong pack size)
+            val itemPacks = extractPackTokens("${item.name} ${item.size}")
+            if (queryPacks.isNotEmpty() && itemPacks.isNotEmpty()) {
+                var sizeMatched = false
+                var sizeConflict = false
+                for (qp in queryPacks) {
+                    val sameKind = itemPacks.filter { it.kind == qp.kind }
+                    if (sameKind.isNotEmpty()) {
+                        if (sameKind.any { abs(it.value - qp.value) < 0.01 }) {
+                            sizeMatched = true
+                        } else {
+                            sizeConflict = true
+                        }
+                    }
+                }
+                if (sizeMatched && !sizeConflict) {
+                    score += 35
+                } else if (sizeConflict && !sizeMatched) {
+                    score -= 45
+                }
+            } else if (packSize.isNotBlank() && sizeUpper.isNotBlank()) {
+                val cleanPack = packSize.uppercase(Locale.ROOT).replace(" ", "")
                 val cleanSize = sizeUpper.replace(" ", "")
                 if (cleanSize == cleanPack || cleanSize.contains(cleanPack) || cleanPack.contains(cleanSize)) {
                     score += 25
                 }
             }
 
-            if (score > bestScore && score >= 35) {
+            if (score > bestScore && score >= 40) {
                 bestScore = score
                 bestItem = item
             }
@@ -479,7 +1030,10 @@ Return ONLY valid JSON in this exact structure:
                 sellingPrice = currentPrice,
                 updateSellingPrice = false,
                 packSize = item.packSize,
-                confidence = item.confidence
+                confidence = item.confidence,
+                rawParticulars = item.rawParticulars,
+                reportedAmount = item.reportedAmount,
+                mathMismatch = item.mathMismatch
             )
         }
     }

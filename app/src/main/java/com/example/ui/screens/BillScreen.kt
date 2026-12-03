@@ -3,18 +3,24 @@ package com.example.ui.screens
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.speech.RecognizerIntent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,10 +57,13 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -79,10 +88,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -119,6 +132,9 @@ import com.example.util.BillAliasManager
 import com.example.util.GeminiBillScanner
 import com.example.util.ParsedBillResult
 import com.example.util.rememberAppHaptics
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -126,6 +142,18 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private fun Context.findActivity(): Activity? {
+    var ctx: Context? = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
+}
 
 @Composable
 fun BillScreen(viewModel: StockViewModel) {
@@ -137,6 +165,13 @@ fun BillScreen(viewModel: StockViewModel) {
     var photoBitmap by remember { mutableStateOf<Bitmap?>(null) }
     val imageUris = remember { mutableStateListOf<Uri>() }
     var showFullImage by remember { mutableStateOf(false) }
+    var fullImagePageIndex by remember { mutableStateOf(0) }
+    var appendNextCapture by remember { mutableStateOf(false) }
+    var chargesAppliedToCost by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = stage == "review" && !showFullImage) {
+        stage = "idle"
+    }
 
     var isScanning by remember { mutableStateOf(false) }
     var scanStatusMessage by remember { mutableStateOf("Analyzing bill with Gemini Vision...") }
@@ -175,29 +210,47 @@ fun BillScreen(viewModel: StockViewModel) {
     // Temporary URI for full-resolution camera capture
     val cameraTargetUri = remember { mutableStateOf<Uri?>(null) }
 
-    // Helper to run Gemini Vision bill scan
-    fun startBillScan(uri: Uri?, bitmap: Bitmap?) {
+    // Helper to run Gemini Vision bill scan across one or multiple pages with EXIF orientation + self-verification
+    fun startMultiPageScan(
+        uris: List<Uri>,
+        fallbackBitmap: Bitmap? = null,
+        forceReverify: Boolean = false
+    ) {
         scope.launch {
             isScanning = true
             scanError = null
-            scanStatusMessage = "Analyzing cash memo with Gemini AI..."
+            chargesAppliedToCost = false
+            scanStatusMessage = if (forceReverify) {
+                "Re-verifying math & smudged digits with Gemini AI..."
+            } else {
+                "Orienting ${max(uris.size, if (fallbackBitmap != null) 1 else 0)} page(s) for crystal-clear OCR..."
+            }
             try {
-                val inputBitmap = bitmap ?: withContext(Dispatchers.IO) {
-                    uri?.let { u ->
-                        context.contentResolver.openInputStream(u)?.use { stream ->
-                            android.graphics.BitmapFactory.decodeStream(stream)
-                        }
+                val inputBitmaps = withContext(Dispatchers.IO) {
+                    val decoded = uris.mapNotNull { u ->
+                        GeminiBillScanner.loadOrientedBitmap(context, u)
                     }
+                    if (decoded.isNotEmpty()) decoded else listOfNotNull(fallbackBitmap)
                 }
 
-                if (inputBitmap == null) {
-                    scanError = "Could not load high-resolution image."
+                if (inputBitmaps.isEmpty()) {
+                    scanError = "Could not load high-resolution bill image."
                     isScanning = false
                     return@launch
                 }
 
-                scanStatusMessage = "Deciphering handwriting, paint shades & pack sizes..."
-                val result = GeminiBillScanner.parseBill(inputBitmap, allItems, context)
+                scanStatusMessage = if (inputBitmaps.size > 1) {
+                    "Reading ${inputBitmaps.size} bill pages, pack sizes & verifying totals..."
+                } else {
+                    "Deciphering handwriting, paint shades & verifying bill math..."
+                }
+
+                val result = GeminiBillScanner.parseBills(
+                    bitmaps = inputBitmaps,
+                    inventoryItems = allItems,
+                    context = context,
+                    forceReverify = forceReverify
+                )
                 parsedBillSummary = result
 
                 if (result.supplierName.isNotBlank()) supplier = result.supplierName
@@ -209,9 +262,14 @@ fun BillScreen(viewModel: StockViewModel) {
                     rows.clear()
                     rows.addAll(extractedRows)
                     stage = "review"
-                    viewModel.showToast("✨ AI extracted ${extractedRows.size} items from bill!")
+                    val passBadge = if (result.verificationPasses > 1) " (2-pass verified)" else ""
+                    if (result.hasMathDiscrepancy) {
+                        viewModel.showToast("⚠️ Extracted ${extractedRows.size} items$passBadge — check highlighted math")
+                    } else {
+                        viewModel.showToast("✨ AI extracted ${extractedRows.size} items$passBadge ✓")
+                    }
                 } else {
-                    scanError = "No line items could be detected. You can enter them manually."
+                    scanError = "No line items could be detected. Try Smart Scan crop or enter manually."
                 }
             } catch (e: Exception) {
                 scanError = e.message ?: "Failed to read bill with AI."
@@ -222,14 +280,48 @@ fun BillScreen(viewModel: StockViewModel) {
         }
     }
 
-    // Pick image from gallery
+    fun startBillScan(uri: Uri?, bitmap: Bitmap?, forceReverify: Boolean = false) {
+        val uris = if (imageUris.isNotEmpty()) imageUris.toList() else listOfNotNull(uri)
+        startMultiPageScan(uris, bitmap, forceReverify)
+    }
+
+    // ML Kit Document Scanner (auto edge detection, perspective crop, shadow/finger cleanup, multi-page)
+    val documentScannerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+            val scannedUris = scanResult?.pages?.map { it.imageUri }.orEmpty()
+            if (scannedUris.isNotEmpty()) {
+                if (!appendNextCapture) {
+                    imageUris.clear()
+                }
+                appendNextCapture = false
+                imageUris.addAll(scannedUris)
+                imageUri = imageUris.firstOrNull()
+                photoBitmap = null
+                startMultiPageScan(imageUris.toList())
+            }
+        } else {
+            appendNextCapture = false
+        }
+    }
+
+    // Pick one or multiple bill pages from gallery (zero-permission Photo Picker)
     val galleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            imageUri = uri
+        contract = ActivityResultContracts.PickMultipleVisualMedia(6)
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            if (!appendNextCapture) {
+                imageUris.clear()
+            }
+            appendNextCapture = false
+            imageUris.addAll(uris)
+            imageUri = imageUris.firstOrNull()
             photoBitmap = null
-            startBillScan(uri = uri, bitmap = null)
+            startMultiPageScan(imageUris.toList())
+        } else {
+            appendNextCapture = false
         }
     }
 
@@ -237,21 +329,31 @@ fun BillScreen(viewModel: StockViewModel) {
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success: Boolean ->
-        if (success && cameraTargetUri.value != null) {
-            imageUri = cameraTargetUri.value
+        val captured = cameraTargetUri.value
+        if (success && captured != null) {
+            if (!appendNextCapture) {
+                imageUris.clear()
+            }
+            appendNextCapture = false
+            imageUris.add(captured)
+            imageUri = imageUris.firstOrNull()
             photoBitmap = null
-            startBillScan(uri = cameraTargetUri.value, bitmap = null)
+            startMultiPageScan(imageUris.toList())
+        } else {
+            appendNextCapture = false
         }
     }
 
-    fun launchCameraHighRes() {
+    fun launchCameraHighRes(append: Boolean = false) {
         try {
+            appendNextCapture = append
             val scansDir = File(context.cacheDir, "scans").apply { mkdirs() }
             val cacheFile = File.createTempFile("bill_scan_${System.currentTimeMillis()}", ".jpg", scansDir)
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", cacheFile)
             cameraTargetUri.value = uri
             cameraLauncher.launch(uri)
         } catch (e: Exception) {
+            appendNextCapture = false
             viewModel.showToast("Camera error: ${e.message}")
         }
     }
@@ -260,10 +362,40 @@ fun BillScreen(viewModel: StockViewModel) {
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
-            launchCameraHighRes()
+            launchCameraHighRes(append = appendNextCapture)
         } else {
+            appendNextCapture = false
             viewModel.showToast("Camera permission is required to capture bills.")
         }
+    }
+
+    fun launchSmartDocumentScanner(append: Boolean = false) {
+        val activity = context.findActivity()
+        if (activity == null) {
+            viewModel.showToast("Smart Scanner unavailable in preview; use Take Photo or Gallery.")
+            return
+        }
+        appendNextCapture = append
+        val options = GmsDocumentScannerOptions.Builder()
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .setGalleryImportAllowed(true)
+            .setPageLimit(6)
+            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+            .build()
+        GmsDocumentScanning.getClient(options)
+            .getStartScanIntent(activity)
+            .addOnSuccessListener { intentSender ->
+                try {
+                    documentScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                } catch (e: Exception) {
+                    appendNextCapture = false
+                    viewModel.showToast("Smart Scanner unavailable (${e.message}). Try Take Photo.")
+                }
+            }
+            .addOnFailureListener {
+                appendNextCapture = false
+                viewModel.showToast("Smart Scanner needs Google Play Services. Use Take Photo or Gallery instead.")
+            }
     }
 
     if (showApiKeyDialog) {
@@ -375,42 +507,164 @@ fun BillScreen(viewModel: StockViewModel) {
         }
     }
 
-    if (showFullImage && (imageUri != null || photoBitmap != null)) {
-        Dialog(onDismissRequest = { showFullImage = false }) {
+    if (showFullImage && (imageUris.isNotEmpty() || imageUri != null || photoBitmap != null)) {
+        val viewerPages = if (imageUris.isNotEmpty()) imageUris.toList() else listOfNotNull(imageUri)
+        val safePageIdx = fullImagePageIndex.coerceIn(0, max(0, viewerPages.size - 1))
+        var zoomScale by remember(showFullImage, safePageIdx) { mutableStateOf(1f) }
+        var panOffset by remember(showFullImage, safePageIdx) { mutableStateOf(Offset.Zero) }
+
+        Dialog(
+            onDismissRequest = { showFullImage = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.Black),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
+                    .fillMaxWidth(0.96f)
+                    .widthIn(max = 620.dp)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(12.dp)
             ) {
                 Column(
-                    modifier = Modifier.padding(8.dp),
+                    modifier = Modifier.padding(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    val currentFullBitmap = photoBitmap
-                    if (currentFullBitmap != null) {
-                        Image(
-                            bitmap = currentFullBitmap.asImageBitmap(),
-                            contentDescription = "Full bill",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(400.dp),
-                            contentScale = ContentScale.Fit
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (viewerPages.size > 1) "Page ${safePageIdx + 1}/${viewerPages.size} (${String.format(Locale.US, "%.1fx", zoomScale)})" else "Pinch or Double-Tap to Zoom (${String.format(Locale.US, "%.1fx", zoomScale)})",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
-                    } else if (imageUri != null) {
-                        AsyncImage(
-                            model = imageUri,
-                            contentDescription = "Full bill",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(400.dp),
-                            contentScale = ContentScale.Fit
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    zoomScale = (zoomScale - 0.5f).coerceAtLeast(1f)
+                                    if (zoomScale <= 1f) panOffset = Offset.Zero
+                                },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(Icons.Default.ZoomOut, contentDescription = "Zoom out", tint = Color.White)
+                            }
+                            IconButton(
+                                onClick = {
+                                    zoomScale = (zoomScale + 0.5f).coerceAtMost(5f)
+                                },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in", tint = Color.White)
+                            }
+                            IconButton(
+                                onClick = { showFullImage = false },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("close_full_image_button")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Close viewer", tint = Color.White)
+                            }
+                        }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Button(onClick = { showFullImage = false }) {
-                        Text("Close")
+
+                    if (viewerPages.size > 1) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                        ) {
+                            itemsIndexed(viewerPages) { idx, _ ->
+                                FilterChip(
+                                    selected = idx == safePageIdx,
+                                    onClick = { fullImagePageIndex = idx },
+                                    label = { Text("Page ${idx + 1}", fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 340.dp, max = 500.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black)
+                            .pointerInput(safePageIdx) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    val newScale = (zoomScale * zoom).coerceIn(1f, 5f)
+                                    zoomScale = newScale
+                                    panOffset = if (newScale > 1f) {
+                                        panOffset + pan
+                                    } else {
+                                        Offset.Zero
+                                    }
+                                }
+                            }
+                            .pointerInput(safePageIdx) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        if (zoomScale > 1.2f) {
+                                            zoomScale = 1f
+                                            panOffset = Offset.Zero
+                                        } else {
+                                            zoomScale = 2.5f
+                                        }
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val activePageUri = viewerPages.getOrNull(safePageIdx)
+                        val currentFullBitmap = photoBitmap
+                        val zoomModifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = zoomScale,
+                                scaleY = zoomScale,
+                                translationX = panOffset.x,
+                                translationY = panOffset.y
+                            )
+                        if (activePageUri != null) {
+                            AsyncImage(
+                                model = activePageUri,
+                                contentDescription = "Full bill page ${safePageIdx + 1}",
+                                modifier = zoomModifier,
+                                contentScale = ContentScale.Fit
+                            )
+                        } else if (currentFullBitmap != null) {
+                            Image(
+                                bitmap = currentFullBitmap.asImageBitmap(),
+                                contentDescription = "Full bill",
+                                modifier = zoomModifier,
+                                contentScale = ContentScale.Fit
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                zoomScale = 1f
+                                panOffset = Offset.Zero
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Reset Zoom", color = Color.White)
+                        }
+                        Button(
+                            onClick = { showFullImage = false },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Done")
+                        }
                     }
                 }
             }
@@ -583,40 +837,62 @@ fun BillScreen(viewModel: StockViewModel) {
 
                             Spacer(modifier = Modifier.height(12.dp))
 
-                            // Capture Buttons
+                            // Smart Document Scanner CTA (auto-crop, perspective fix, shadow cleanup, multi-page)
+                            Button(
+                                onClick = { launchSmartDocumentScanner(append = false) },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("smart_scan_bill_button")
+                            ) {
+                                Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Smart Scan (Auto Crop + Enhance)", fontWeight = FontWeight.Bold)
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            // Secondary Capture Buttons: Quick Camera & Multi-Page Gallery
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Button(
+                                OutlinedButton(
                                     onClick = {
                                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                            launchCameraHighRes()
+                                            launchCameraHighRes(append = false)
                                         } else {
+                                            appendNextCapture = false
                                             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                         }
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
                                 ) {
                                     Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Take Photo", fontWeight = FontWeight.Bold)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Camera", fontWeight = FontWeight.Bold, maxLines = 1)
                                 }
 
                                 OutlinedButton(
                                     onClick = {
+                                        appendNextCapture = false
                                         galleryLauncher.launch(
-                                            androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                         )
                                     },
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
                                 ) {
                                     Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("From Gallery", fontWeight = FontWeight.Bold)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Gallery", fontWeight = FontWeight.Bold, maxLines = 1)
                                 }
                             }
 
@@ -662,11 +938,66 @@ fun BillScreen(viewModel: StockViewModel) {
                                 }
                             }
 
-                            // Image preview if chosen
+                            // Multi-page preview if chosen
                             val currentPreviewBitmap = photoBitmap
-                            if (currentPreviewBitmap != null || imageUri != null) {
+                            if (imageUris.isNotEmpty() || currentPreviewBitmap != null || imageUri != null) {
                                 Spacer(modifier = Modifier.height(14.dp))
-                                if (currentPreviewBitmap != null) {
+                                val previewPages = if (imageUris.isNotEmpty()) imageUris.toList() else listOfNotNull(imageUri)
+                                if (previewPages.isNotEmpty()) {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        itemsIndexed(previewPages) { pageIdx, pageUri ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(if (previewPages.size == 1) 280.dp else 160.dp)
+                                                    .height(180.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(Color.Black)
+                                                    .clickable {
+                                                        fullImagePageIndex = pageIdx
+                                                        showFullImage = true
+                                                    }
+                                            ) {
+                                                AsyncImage(
+                                                    model = pageUri,
+                                                    contentDescription = "Bill page ${pageIdx + 1}",
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentScale = ContentScale.Fit
+                                                )
+                                                Surface(
+                                                    color = Color.Black.copy(alpha = 0.65f),
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Page ${pageIdx + 1}",
+                                                        color = Color.White,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        if (pageIdx in imageUris.indices) {
+                                                            imageUris.removeAt(pageIdx)
+                                                            imageUri = imageUris.firstOrNull()
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .size(32.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Close, contentDescription = "Remove page", tint = Color.White, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if (currentPreviewBitmap != null) {
                                     Image(
                                         bitmap = currentPreviewBitmap.asImageBitmap(),
                                         contentDescription = "Bill photo",
@@ -678,21 +1009,40 @@ fun BillScreen(viewModel: StockViewModel) {
                                             .clickable { showFullImage = true },
                                         contentScale = ContentScale.Fit
                                     )
-                                } else if (imageUri != null) {
-                                    AsyncImage(
-                                        model = imageUri,
-                                        contentDescription = "Bill photo",
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(200.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(Color.Black)
-                                            .clickable { showFullImage = true },
-                                        contentScale = ContentScale.Fit
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                // Add extra page chip row
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    AssistChip(
+                                        onClick = {
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                                launchCameraHighRes(append = true)
+                                            } else {
+                                                appendNextCapture = true
+                                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                            }
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        label = { Text("Add Page (Cam)", fontSize = 11.sp) }
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            appendNextCapture = true
+                                            galleryLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        label = { Text("Add Page (Gallery)", fontSize = 11.sp) }
                                     )
                                 }
 
-                                Spacer(modifier = Modifier.height(10.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -708,7 +1058,14 @@ fun BillScreen(viewModel: StockViewModel) {
                                     ) {
                                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Re-Scan AI", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = if (imageUris.size > 1) "Scan ${imageUris.size} Pages" else "Re-Scan AI",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
 
                                     OutlinedButton(
@@ -722,6 +1079,7 @@ fun BillScreen(viewModel: StockViewModel) {
 
                                     IconButton(
                                         onClick = {
+                                            imageUris.clear()
                                             imageUri = null
                                             photoBitmap = null
                                             scanError = null
@@ -835,40 +1193,77 @@ fun BillScreen(viewModel: StockViewModel) {
                     .fillMaxSize()
                     .padding(horizontal = 16.dp)
             ) {
-                // Image preview strip (if image chosen)
-                if (photoBitmap != null || imageUri != null) {
+                // Image preview strip (supports multi-page + pinch-zoom)
+                if (imageUris.isNotEmpty() || photoBitmap != null || imageUri != null) {
+                    val reviewPages = if (imageUris.isNotEmpty()) imageUris.toList() else listOfNotNull(imageUri)
                     item {
                         Card(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 6.dp)
-                                .clickable { showFullImage = true }
                         ) {
-                            val reviewThumbBitmap = photoBitmap
-                            if (reviewThumbBitmap != null) {
-                                Image(
-                                    bitmap = reviewThumbBitmap.asImageBitmap(),
-                                    contentDescription = "Bill thumbnail",
+                            if (reviewPages.isNotEmpty()) {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(120.dp)
-                                        .background(Color.Black),
-                                    contentScale = ContentScale.Fit
-                                )
-                            } else if (imageUri != null) {
-                                AsyncImage(
-                                    model = imageUri,
-                                    contentDescription = "Bill thumbnail",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(120.dp)
-                                        .background(Color.Black),
-                                    contentScale = ContentScale.Fit
-                                )
+                                        .background(Color.Black)
+                                        .padding(4.dp)
+                                ) {
+                                    itemsIndexed(reviewPages) { pIdx, pUri ->
+                                        Box(
+                                            modifier = Modifier
+                                                .width(if (reviewPages.size == 1) 340.dp else 180.dp)
+                                                .height(120.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    fullImagePageIndex = pIdx
+                                                    showFullImage = true
+                                                }
+                                        ) {
+                                            AsyncImage(
+                                                model = pUri,
+                                                contentDescription = "Bill thumbnail ${pIdx + 1}",
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = ContentScale.Fit
+                                            )
+                                            if (reviewPages.size > 1) {
+                                                Surface(
+                                                    color = Color.Black.copy(alpha = 0.65f),
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "P${pIdx + 1}",
+                                                        color = Color.White,
+                                                        fontSize = 10.sp,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                val reviewThumbBitmap = photoBitmap
+                                if (reviewThumbBitmap != null) {
+                                    Image(
+                                        bitmap = reviewThumbBitmap.asImageBitmap(),
+                                        contentDescription = "Bill thumbnail",
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(120.dp)
+                                            .background(Color.Black)
+                                            .clickable { showFullImage = true },
+                                        contentScale = ContentScale.Fit
+                                    )
+                                }
                             }
                             Text(
-                                text = "🔍 Tap image to enlarge and inspect handwriting",
+                                text = "🔍 Tap bill photo to pinch-zoom and inspect digits",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
@@ -879,9 +1274,82 @@ fun BillScreen(viewModel: StockViewModel) {
                     }
                 }
 
-                // AI Financial Calculation Breakdown (Subtotal vs Previous Due)
+                // Live Arithmetic Verification Banner + AI Re-Verify CTA
                 parsedBillSummary?.let { summary ->
-                    if (summary.previousBalance > 0.0 || (summary.itemsSubtotal > 0 && summary.itemsSubtotal != summary.totalAmount)) {
+                    val liveLineMismatchCount = includedRows.count { r ->
+                        r.reportedAmount > 0.0 && abs((r.rate * r.qty) - r.reportedAmount) > max(1.0, r.reportedAmount * 0.02)
+                    }
+                    val expectedSub = summary.itemsSubtotal
+                    val liveSubtotalMismatch = expectedSub > 0.0 &&
+                        abs(billTotal - expectedSub) > max(2.0, expectedSub * 0.02)
+                    val showMathAlert = liveLineMismatchCount > 0 || liveSubtotalMismatch || summary.hasMathDiscrepancy
+
+                    if (showMathAlert) {
+                        item {
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = DangerRed.copy(alpha = 0.09f)),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, DangerRed.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                                    .testTag("bill_math_warning_banner")
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Warning, contentDescription = null, tint = DangerRed, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Arithmetic Check (${if (summary.verificationPasses > 1) "2-pass AI check" else "Verify numbers"})",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            color = DangerRed
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    val liveAlertDetail = buildString {
+                                        if (liveLineMismatchCount > 0) {
+                                            append("$liveLineMismatchCount row(s) have Qty × Rate ≠ printed line total. ")
+                                        }
+                                        if (liveSubtotalMismatch) {
+                                            append("Current items sum (${StockViewModel.formatRupees(billTotal)}) ≠ scanned subtotal (${StockViewModel.formatRupees(expectedSub)}).")
+                                        } else if (summary.mathWarning.isNotBlank() && isBlank()) {
+                                            append(summary.mathWarning)
+                                        }
+                                    }.ifBlank { "Please double-check highlighted item rates and quantities." }
+                                    Text(
+                                        text = liveAlertDetail,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (imageUris.isNotEmpty() || imageUri != null || photoBitmap != null) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        OutlinedButton(
+                                            onClick = { startBillScan(imageUri, photoBitmap, forceReverify = true) },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 36.dp)
+                                                .testTag("reverify_bill_ai_button")
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Re-Verify Digits with AI", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // AI Financial Calculation Breakdown (Subtotal, Discount, GST, Other Charges, Previous Dues)
+                    val hasBreakdown = summary.previousBalance > 0.0 ||
+                        summary.gstAmount > 0.0 ||
+                        summary.discountAmount > 0.0 ||
+                        summary.otherCharges != 0.0 ||
+                        summary.roundOff != 0.0 ||
+                        (summary.itemsSubtotal > 0 && abs(summary.itemsSubtotal - summary.totalAmount) > 1.0)
+
+                    if (hasBreakdown) {
                         item {
                             Card(
                                 shape = RoundedCornerShape(12.dp),
@@ -891,28 +1359,71 @@ fun BillScreen(viewModel: StockViewModel) {
                                     .fillMaxWidth()
                                     .padding(vertical = 4.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column {
-                                        Text("Bill Subtotal", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(StockViewModel.formatRupees(summary.itemsSubtotal), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    }
-                                    if (summary.previousBalance > 0.0) {
-                                        Text("+", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Column {
-                                            Text("Previous Dues", fontSize = 11.sp, color = DangerRed)
-                                            Text(StockViewModel.formatRupees(summary.previousBalance), fontWeight = FontWeight.Bold, fontSize = 13.sp, color = DangerRed)
+                                            Text("Bill Subtotal", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(StockViewModel.formatRupees(summary.itemsSubtotal), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        }
+                                        if (summary.discountAmount > 0.0) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text("- Discount", fontSize = 11.sp, color = LocalExtendedColors.current.positive)
+                                                Text(StockViewModel.formatRupees(summary.discountAmount), fontWeight = FontWeight.Bold, fontSize = 12.sp, color = LocalExtendedColors.current.positive)
+                                            }
+                                        }
+                                        if (summary.gstAmount > 0.0) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(if (summary.taxInclusive) "Incl. GST" else "+ GST", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(StockViewModel.formatRupees(summary.gstAmount), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                            }
+                                        }
+                                        if (summary.previousBalance > 0.0) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text("+ Prev Due", fontSize = 11.sp, color = DangerRed)
+                                                Text(StockViewModel.formatRupees(summary.previousBalance), fontWeight = FontWeight.Bold, fontSize = 12.sp, color = DangerRed)
+                                            }
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text("Memo Total", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                            Text(StockViewModel.formatRupees(summary.totalAmount), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
                                         }
                                     }
-                                    Text("=", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Column {
-                                        Text("Memo Total", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                                        Text(StockViewModel.formatRupees(summary.totalAmount), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
+
+                                    if (summary.otherCharges != 0.0 || summary.roundOff != 0.0) {
+                                        Text(
+                                            text = buildList {
+                                                if (summary.otherCharges != 0.0) add("Freight/Other: ${StockViewModel.formatRupees(summary.otherCharges)}")
+                                                if (summary.roundOff != 0.0) add("Round-off: ${String.format(Locale.US, "%+.2f", summary.roundOff)}")
+                                            }.joinToString(" • "),
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    val netChargesDelta = (if (!summary.taxInclusive) summary.gstAmount else 0.0) - summary.discountAmount + summary.otherCharges
+                                    if (abs(netChargesDelta) > 1.0 && billTotal > 0.0 && !chargesAppliedToCost) {
+                                        AssistChip(
+                                            onClick = {
+                                                val factor = (billTotal + netChargesDelta) / billTotal
+                                                if (factor > 0.1 && factor < 3.0) {
+                                                    for (i in rows.indices) {
+                                                        val r = rows[i]
+                                                        if (r.rate > 0) {
+                                                            val adjRate = ((r.rate * factor) * 100.0).roundToInt() / 100.0
+                                                            rows[i] = r.copy(rate = adjRate)
+                                                        }
+                                                    }
+                                                    chargesAppliedToCost = true
+                                                    viewModel.showToast("Distributed net GST/discount proportionally across unit costs ✓")
+                                                }
+                                            },
+                                            label = { Text("Adjust Unit Costs for Net GST/Discount", fontSize = 11.sp) },
+                                            leadingIcon = { Icon(Icons.Default.Calculate, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                        )
                                     }
                                 }
                             }
@@ -1200,11 +1711,24 @@ fun BillScreen(viewModel: StockViewModel) {
                                     viewModel.showToast("Add at least one named row")
                                     return@Button
                                 }
+                                // Auto-learn merchant corrections between original OCR rawParticulars and final item name
+                                val learnedPairs = namedRows.mapNotNull { row ->
+                                    val raw = row.rawParticulars.trim()
+                                    val finalName = row.name.trim()
+                                    if (raw.isNotBlank() && finalName.isNotBlank() && !raw.equals(finalName, ignoreCase = true)) {
+                                        raw to finalName
+                                    } else null
+                                }
+                                if (learnedPairs.isNotEmpty()) {
+                                    BillAliasManager.autoLearnBatch(context, learnedPairs)
+                                }
                                 haptics.confirm()
                                 viewModel.confirmBill(supplier, billNo, billDate, rows, paidInCash)
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.weight(1.5f)
+                            modifier = Modifier
+                                .weight(1.5f)
+                                .testTag("confirm_sync_bill_button")
                         ) {
                             Text("Confirm & Sync (${includedRows.size})", fontWeight = FontWeight.Bold)
                         }
@@ -1629,11 +2153,24 @@ fun BillRowEditor(
     }
 
     val matched = row.matchedItem
+    val rowCalcTotal = row.rate * row.qty
+    val hasLineMathMismatch = if (row.reportedAmount > 0.0) {
+        abs(rowCalcTotal - row.reportedAmount) > max(1.0, row.reportedAmount * 0.02)
+    } else {
+        row.mathMismatch
+    }
 
     Card(
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (matched == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+        border = androidx.compose.foundation.BorderStroke(
+            width = if (hasLineMathMismatch) 1.5.dp else 1.dp,
+            color = when {
+                hasLineMathMismatch -> DangerRed
+                matched == null -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.outline
+            }
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -1694,6 +2231,34 @@ fun BillRowEditor(
                                 }
                             }
                         }
+
+                        if (hasLineMathMismatch) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = DangerRed.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = "Math Check",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = DangerRed,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (row.rawParticulars.isNotBlank() && !row.rawParticulars.equals(row.name, ignoreCase = true)) {
+                        Text(
+                            text = "AI read: \"${row.rawParticulars}\"",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .testTag("row_raw_ocr_$index")
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
@@ -1726,6 +2291,35 @@ fun BillRowEditor(
 
                 IconButton(onClick = onDelete) {
                     Icon(Icons.Default.Close, contentDescription = "Delete", tint = DangerRed)
+                }
+            }
+
+            if (hasLineMathMismatch) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = DangerRed.copy(alpha = 0.10f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .testTag("row_math_warning_$index")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = DangerRed, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (row.reportedAmount > 0.0) {
+                                "Check Qty × Rate: ${StockViewModel.formatRupees(rowCalcTotal)} vs bill ${StockViewModel.formatRupees(row.reportedAmount)}"
+                            } else {
+                                "AI flagged uncertainty in qty × rate on this row — verify numbers."
+                            },
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DangerRed
+                        )
+                    }
                 }
             }
 

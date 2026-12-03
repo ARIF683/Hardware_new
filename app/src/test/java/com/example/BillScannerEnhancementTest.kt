@@ -1,0 +1,382 @@
+package com.example
+
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.model.Item
+import com.example.data.repository.BillRowData
+import com.example.ui.screens.BillRowEditor
+import com.example.ui.theme.StockManagerTheme
+import com.example.util.BillAliasManager
+import com.example.util.GeminiBillScanner
+import kotlinx.coroutines.test.runTest
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class BillScannerEnhancementTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @After
+    fun tearDown() {
+        GeminiBillScanner.customClientOverride = null
+    }
+
+    @Test
+    fun `applyAliases expands prefix and bounded matches without corrupting substrings`() {
+        val aliases = mapOf(
+            "phirozi" to "Phirozi (Turquoise Blue)",
+            "p.o.red" to "P.O. Red (Post Office Red)",
+            "metal" to "Metal Primer / Enamel"
+        )
+
+        assertEquals(
+            "Phirozi (Turquoise Blue)",
+            BillAliasManager.applyAliases("phirozi", aliases)
+        )
+        assertEquals(
+            "Phirozi (Turquoise Blue) 1l",
+            BillAliasManager.applyAliases("phirozi 1L", aliases)
+        )
+        assertEquals(
+            "Asian P.O. Red (Post Office Red) 500ml",
+            BillAliasManager.applyAliases("Asian p.o.red 500ml", aliases)
+        )
+        // Should NOT rewrite "metallic" using "metal"
+        assertEquals(
+            "Metallic Pipe Grey 1L",
+            BillAliasManager.applyAliases("Metallic Pipe Grey 1L", aliases)
+        )
+    }
+
+    @Test
+    fun `billAliasManager prioritizes user-learned aliases past 40 item cap`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("bill_ocr_aliases_pref", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+
+        val batch = (1..60).map { i -> "shorthand_$i" to "Canonical Product $i" }
+        BillAliasManager.autoLearnBatch(context, batch)
+
+        val prompt = BillAliasManager.formatPromptAliases(context)
+        assertTrue(prompt.contains("shorthand_1"))
+        assertTrue(prompt.contains("shorthand_60"))
+        assertTrue(prompt.contains("Canonical Product 60"))
+    }
+
+    @Test
+    fun `compact catalog grounding includes beyond 200 items and local matcher enforces pack size`() {
+        val largeCatalog = (1..260).map { idx ->
+            Item(
+                id = "id_$idx",
+                o = idx,
+                name = "Hardware SKU #$idx",
+                type = "General",
+                brand = "Apex",
+                size = "1pc",
+                unit = "pcs",
+                cost = 50.0,
+                price = 75.0
+            )
+        } + listOf(
+            Item(
+                id = "p_500",
+                o = 261,
+                name = "Phirozi Enamel",
+                type = "Paints",
+                brand = "Asian",
+                size = "500ml",
+                unit = "can",
+                cost = 165.0,
+                price = 200.0
+            ),
+            Item(
+                id = "p_1l",
+                o = 262,
+                name = "Phirozi Enamel 1L",
+                type = "Paints",
+                brand = "Asian",
+                size = "1L",
+                unit = "can",
+                cost = 225.0,
+                price = 280.0
+            )
+        )
+
+        val catalogRef = GeminiBillScanner.buildCompactCatalogReference(largeCatalog)
+        assertTrue(catalogRef.contains("Hardware SKU #240"))
+
+        val matched1L = GeminiBillScanner.findBestMatchingInventoryItem("Phirozi Enamel", "1L", largeCatalog)
+        assertNotNull(matched1L)
+        assertEquals("p_1l", matched1L?.id)
+
+        val matchedHalfLitre = GeminiBillScanner.findBestMatchingInventoryItem("Phirozi Enamel", "1/2 L", largeCatalog)
+        assertNotNull(matchedHalfLitre)
+        assertEquals("p_500", matchedHalfLitre?.id)
+    }
+
+    @Test
+    fun `request payload uses systemInstruction, zero temperature, strict schema, and multi-page images`() {
+        val payload = GeminiBillScanner.buildRequestPayload(
+            systemPrompt = "SYSTEM RULES",
+            userPrompt = "EXTRACT ALL",
+            encodedImages = listOf("IMG1_BASE64", "IMG2_BASE64"),
+            includeStrictSchema = true,
+            includeSystemInstruction = true
+        )
+
+        assertTrue(payload.has("systemInstruction"))
+        val genConfig = payload.getJSONObject("generationConfig")
+        assertEquals(0.0, genConfig.getDouble("temperature"), 0.001)
+        assertEquals("application/json", genConfig.getString("responseMimeType"))
+        assertTrue(genConfig.has("responseSchema"))
+
+        val parts = payload.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
+        val partTexts = (0 until parts.length()).mapNotNull { i ->
+            parts.getJSONObject(i).optString("text", "").takeIf { it.isNotBlank() }
+        }
+        assertTrue(partTexts.any { it.contains("Bill Page 1 of 2") })
+        assertTrue(partTexts.any { it.contains("Bill Page 2 of 2") })
+    }
+
+    @Test
+    fun `parseBills runs automatic pass 2 verification to correct math mismatch`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        GeminiBillScanner.setSavedCustomApiKey(context, "AIzaSyTestFakeKey123456")
+
+        var callCount = 0
+        val recordedBodies = mutableListOf<String>()
+
+        val interceptor = Interceptor { chain ->
+            callCount++
+            val buffer = Buffer()
+            chain.request().body?.writeTo(buffer)
+            val reqBody = buffer.readUtf8()
+            recordedBodies.add(reqBody)
+
+            val candidateJson = if (callCount == 1) {
+                // Pass 1 misreads rate as 205 instead of 225, causing 6*205=1230 vs printed 1350
+                """
+                {
+                  "supplierName": "Gupta Paints",
+                  "billNumber": "GP-102",
+                  "date": "02/12/2026",
+                  "totalAmount": 1593.0,
+                  "itemsSubtotal": 1350.0,
+                  "discountAmount": 0.0,
+                  "gstAmount": 243.0,
+                  "otherCharges": 0.0,
+                  "roundOff": 0.0,
+                  "taxInclusive": false,
+                  "previousBalance": 0.0,
+                  "items": [
+                    {
+                      "rawParticulars": "Phirozi 1x6",
+                      "particulars": "Phirozi 1L",
+                      "packSize": "1L",
+                      "quantity": 6,
+                      "rate": 205.0,
+                      "amount": 1350.0,
+                      "unit": "can",
+                      "category": "Paints",
+                      "matchedItemName": ""
+                    }
+                  ]
+                }
+                """.trimIndent()
+            } else {
+                // Pass 2 corrects rate to 225 so 6*225 = 1350 cleanly!
+                """
+                {
+                  "supplierName": "Gupta Paints",
+                  "billNumber": "GP-102",
+                  "date": "02/12/2026",
+                  "totalAmount": 1593.0,
+                  "itemsSubtotal": 1350.0,
+                  "discountAmount": 0.0,
+                  "gstAmount": 243.0,
+                  "otherCharges": 0.0,
+                  "roundOff": 0.0,
+                  "taxInclusive": false,
+                  "previousBalance": 0.0,
+                  "items": [
+                    {
+                      "rawParticulars": "Phirozi 1x6",
+                      "particulars": "Phirozi 1L",
+                      "packSize": "1L",
+                      "quantity": 6,
+                      "rate": 225.0,
+                      "amount": 1350.0,
+                      "unit": "can",
+                      "category": "Paints",
+                      "matchedItemName": ""
+                    }
+                  ]
+                }
+                """.trimIndent()
+            }
+
+            val wrapped = JSONObject().put(
+                "candidates",
+                org.json.JSONArray().put(
+                    JSONObject().put(
+                        "content",
+                        JSONObject().put(
+                            "parts",
+                            org.json.JSONArray().put(JSONObject().put("text", candidateJson))
+                        )
+                    )
+                )
+            )
+
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(wrapped.toString().toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+
+        GeminiBillScanner.customClientOverride = OkHttpClient.Builder().addInterceptor(interceptor).build()
+
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        val result = GeminiBillScanner.parseBills(listOf(bitmap, bitmap), emptyList(), context)
+
+        assertEquals(2, callCount)
+        assertEquals(2, result.verificationPasses)
+        assertFalse(result.hasMathDiscrepancy)
+        assertEquals(243.0, result.gstAmount, 0.01)
+        assertEquals(225.0, result.items.first().rate, 0.01)
+        assertEquals("Phirozi 1x6", result.items.first().rawParticulars)
+        assertTrue(recordedBodies[1].contains("ARITHMETIC VERIFICATION FAILED"))
+
+        GeminiBillScanner.setSavedCustomApiKey(context, "")
+    }
+
+    @Test
+    fun `billRowEditor shows raw OCR text and math discrepancy warning`() {
+        val row = BillRowData(
+            id = "row_test",
+            name = "Phirozi Enamel 1L",
+            rate = 205.0,
+            qty = 6.0,
+            unit = "can",
+            rawParticulars = "Phirozi 1x6",
+            reportedAmount = 1350.0,
+            mathMismatch = true
+        )
+
+        composeRule.setContent {
+            StockManagerTheme {
+                BillRowEditor(
+                    index = 0,
+                    row = row,
+                    allItems = emptyList(),
+                    onUpdate = {},
+                    onDelete = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("row_raw_ocr_0").assertIsDisplayed()
+        composeRule.onNodeWithTag("row_math_warning_0").assertIsDisplayed()
+        composeRule.onNodeWithText("Math Check").assertIsDisplayed()
+    }
+
+    @Test
+    fun `parseBills retries cleanly when server rejects responseSchema with 400`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        GeminiBillScanner.setSavedCustomApiKey(context, "AIzaSyTestFakeKey654321")
+
+        var attempt = 0
+        val interceptor = Interceptor { chain ->
+            attempt++
+            if (attempt == 1) {
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(400)
+                    .message("Bad Request")
+                    .body("""{"error":{"message":"Unknown name \"responseSchema\" at 'generation_config'"}}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            } else {
+                val okJson = """
+                    {
+                      "supplierName": "Bharat Hardware",
+                      "billNumber": "BH-9",
+                      "date": "02/12/2026",
+                      "totalAmount": 500.0,
+                      "itemsSubtotal": 500.0,
+                      "items": [
+                        {
+                          "rawParticulars": "35mm lock",
+                          "particulars": "35mm Padlock",
+                          "packSize": "35mm",
+                          "quantity": 5,
+                          "rate": 100.0,
+                          "amount": 500.0,
+                          "unit": "pcs",
+                          "category": "Hardware"
+                        }
+                      ]
+                    }
+                """.trimIndent()
+                val wrapped = JSONObject().put(
+                    "candidates",
+                    org.json.JSONArray().put(
+                        JSONObject().put(
+                            "content",
+                            JSONObject().put(
+                                "parts",
+                                org.json.JSONArray().put(JSONObject().put("text", okJson))
+                            )
+                        )
+                    )
+                )
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(wrapped.toString().toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+        }
+
+        GeminiBillScanner.customClientOverride = OkHttpClient.Builder().addInterceptor(interceptor).build()
+
+        val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        val parsed = GeminiBillScanner.parseBill(bitmap, emptyList(), context)
+
+        assertEquals(2, attempt)
+        assertEquals("Bharat Hardware", parsed.supplierName)
+        assertEquals(1, parsed.items.size)
+        assertFalse(parsed.hasMathDiscrepancy)
+
+        GeminiBillScanner.setSavedCustomApiKey(context, "")
+    }
+}
