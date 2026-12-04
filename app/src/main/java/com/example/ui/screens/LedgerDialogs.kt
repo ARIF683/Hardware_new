@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.LedgerAccount
 import com.example.data.model.LedgerEntry
+import com.example.ui.components.KhataAccountPhotoPickerCard
 import com.example.ui.theme.LocalExtendedColors
 import com.example.util.DateTimeHelper
 import com.example.util.KhataAccountMeta
@@ -66,6 +67,8 @@ import java.util.UUID
 fun AddAccountDialog(
     defaultType: String,
     existingAccounts: List<LedgerAccount> = emptyList(),
+    onUploadPhoto: suspend (ByteArray) -> Result<String> = { Result.failure(IllegalStateException("Upload unavailable")) },
+    onPhotoMessage: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (LedgerAccount) -> Unit
 ) {
@@ -78,6 +81,7 @@ fun AddAccountDialog(
     var creditDaysText by remember { mutableStateOf("") }
     var siteOrTag by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+    var photoUrl by remember { mutableStateOf("") }
     var initialBalanceText by remember { mutableStateOf("") }
     var openingIsAdvance by remember { mutableStateOf(false) }
 
@@ -119,6 +123,14 @@ fun AddAccountDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                KhataAccountPhotoPickerCard(
+                    partyName = name,
+                    partyType = type,
+                    photoUrl = photoUrl,
+                    onPhotoChanged = { photoUrl = it },
+                    onUploadPhoto = onUploadPhoto,
+                    onMessage = onPhotoMessage
+                )
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -269,7 +281,8 @@ fun AddAccountDialog(
                             gstin = gstin.trim(),
                             creditDays = parsedDays,
                             siteOrTag = siteOrTag.trim(),
-                            archived = false
+                            archived = false,
+                            photoUrl = photoUrl.trim()
                         )
                     )
                     val acc = LedgerAccount(
@@ -303,6 +316,8 @@ fun AddAccountDialog(
 @Composable
 fun EditAccountDialog(
     account: LedgerAccount,
+    onUploadPhoto: suspend (ByteArray) -> Result<String> = { Result.failure(IllegalStateException("Upload unavailable")) },
+    onPhotoMessage: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (LedgerAccount) -> Unit
 ) {
@@ -321,6 +336,7 @@ fun EditAccountDialog(
     var siteOrTag by remember { mutableStateOf(existingMeta.siteOrTag) }
     var notes by remember { mutableStateOf(existingMeta.cleanNotes) }
     var archived by remember { mutableStateOf(existingMeta.archived) }
+    var photoUrl by remember { mutableStateOf(existingMeta.photoUrl) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -336,6 +352,14 @@ fun EditAccountDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                KhataAccountPhotoPickerCard(
+                    partyName = name,
+                    partyType = type,
+                    photoUrl = photoUrl,
+                    onPhotoChanged = { photoUrl = it },
+                    onUploadPhoto = onUploadPhoto,
+                    onMessage = onPhotoMessage
+                )
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -432,7 +456,8 @@ fun EditAccountDialog(
                             gstin = gstin.trim(),
                             creditDays = parsedDays,
                             siteOrTag = siteOrTag.trim(),
-                            archived = archived
+                            archived = archived,
+                            photoUrl = photoUrl.trim()
                         )
                     )
                     onSave(

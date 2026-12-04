@@ -23,7 +23,8 @@ data class KhataAccountMeta(
     val gstin: String = "",
     val creditDays: Int = 0,
     val siteOrTag: String = "",
-    val archived: Boolean = false
+    val archived: Boolean = false,
+    val photoUrl: String = ""
 )
 
 data class KhataEntryMeta(
@@ -54,7 +55,8 @@ object KhataMetaCodec {
                 gstin = obj.optString("gstin", "").trim(),
                 creditDays = obj.optInt("creditDays", 0).coerceIn(0, 3650),
                 siteOrTag = obj.optString("siteOrTag", "").trim(),
-                archived = obj.optBoolean("archived", false)
+                archived = obj.optBoolean("archived", false),
+                photoUrl = obj.optString("photoUrl", "").trim()
             )
         } catch (_: Exception) {
             KhataAccountMeta(cleanNotes = raw.trim())
@@ -66,13 +68,15 @@ object KhataMetaCodec {
         val hasStructured = meta.gstin.isNotBlank() ||
             meta.creditDays > 0 ||
             meta.siteOrTag.isNotBlank() ||
-            meta.archived
+            meta.archived ||
+            meta.photoUrl.isNotBlank()
         if (!hasStructured) return clean
         val obj = JSONObject().apply {
             if (meta.gstin.isNotBlank()) put("gstin", meta.gstin.trim().uppercase(Locale.US))
             if (meta.creditDays > 0) put("creditDays", meta.creditDays.coerceIn(0, 3650))
             if (meta.siteOrTag.isNotBlank()) put("siteOrTag", meta.siteOrTag.trim())
             if (meta.archived) put("archived", true)
+            if (meta.photoUrl.isNotBlank()) put("photoUrl", meta.photoUrl.trim())
         }
         return if (clean.isBlank()) "$ACCOUNT_MARKER${obj}" else "$clean $ACCOUNT_MARKER${obj}"
     }

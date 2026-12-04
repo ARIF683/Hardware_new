@@ -88,6 +88,8 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.LedgerAccount
 import com.example.data.model.LedgerEntry
 import com.example.ui.StockViewModel
+import com.example.ui.components.KhataPartyAvatar
+import com.example.ui.components.KhataPhotoViewerDialog
 import com.example.ui.theme.LocalExtendedColors
 import com.example.util.DateTimeHelper
 import com.example.util.InvoicePrintManager
@@ -654,6 +656,8 @@ fun LedgerScreen(viewModel: StockViewModel) {
         AddAccountDialog(
             defaultType = defaultType,
             existingAccounts = accounts,
+            onUploadPhoto = { bytes -> viewModel.uploadItemImage(bytes) },
+            onPhotoMessage = { msg -> viewModel.showToast(msg) },
             onDismiss = { showAddAccountDialog = false },
             onSave = { acc ->
                 haptics.confirm()
@@ -666,6 +670,8 @@ fun LedgerScreen(viewModel: StockViewModel) {
     editingAccount?.let { target ->
         EditAccountDialog(
             account = target,
+            onUploadPhoto = { bytes -> viewModel.uploadItemImage(bytes) },
+            onPhotoMessage = { msg -> viewModel.showToast(msg) },
             onDismiss = { editingAccount = null },
             onSave = { updated ->
                 haptics.confirm()
@@ -775,20 +781,13 @@ fun LedgerAccountCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(avatarColor.copy(alpha = 0.16f))
-                    ) {
-                        Text(
-                            text = account.name.trim().take(1).uppercase().ifBlank { "?" },
-                            fontWeight = FontWeight.ExtraBold,
-                            color = avatarColor,
-                            fontSize = 16.sp
-                        )
-                    }
+                    KhataPartyAvatar(
+                        name = account.name,
+                        photoUrl = meta.photoUrl,
+                        accentColor = avatarColor,
+                        size = 42.dp,
+                        modifier = Modifier.testTag("khata_account_avatar_${account.id}")
+                    )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -970,6 +969,7 @@ fun LedgerAccountDetailScreen(
     var entryToDelete by remember { mutableStateOf<LedgerEntry?>(null) }
     var showDeleteAccountConfirm by remember { mutableStateOf(false) }
     var showEditAccountDialog by remember { mutableStateOf(false) }
+    var showPhotoViewer by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
 
     var entrySearch by remember { mutableStateOf("") }
@@ -1028,12 +1028,33 @@ fun LedgerAccountDetailScreen(
     if (showEditAccountDialog) {
         EditAccountDialog(
             account = account,
+            onUploadPhoto = { bytes -> viewModel.uploadItemImage(bytes) },
+            onPhotoMessage = { msg -> viewModel.showToast(msg) },
             onDismiss = { showEditAccountDialog = false },
             onSave = { updated ->
                 haptics.confirm()
                 viewModel.saveLedgerAccount(updated)
                 showEditAccountDialog = false
             }
+        )
+    }
+
+    if (showPhotoViewer) {
+        KhataPhotoViewerDialog(
+            partyName = account.name,
+            partyType = account.type,
+            phone = account.phone,
+            photoUrl = accMeta.photoUrl,
+            onPhotoUpdated = { newUrl ->
+                val encodedNotes = KhataMetaCodec.encodeAccountMeta(
+                    accMeta.copy(photoUrl = newUrl.trim())
+                )
+                haptics.confirm()
+                viewModel.saveLedgerAccount(account.copy(notes = encodedNotes))
+            },
+            onUploadPhoto = { bytes -> viewModel.uploadItemImage(bytes) },
+            onMessage = { msg -> viewModel.showToast(msg) },
+            onDismiss = { showPhotoViewer = false }
         )
     }
 
@@ -1220,17 +1241,35 @@ fun LedgerAccountDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text(status.label, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = balanceColor)
-                            Text(
-                                text = "₹${KhataMath.formatAmount(account.netBalance)}",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 23.sp,
-                                color = balanceColor
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            KhataPartyAvatar(
+                                name = account.name,
+                                photoUrl = accMeta.photoUrl,
+                                accentColor = MaterialTheme.colorScheme.primary,
+                                size = 54.dp,
+                                showEmptyCameraBadge = true,
+                                onClick = { showPhotoViewer = true },
+                                modifier = Modifier.testTag("khata_detail_avatar")
                             )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(status.label, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = balanceColor)
+                                Text(
+                                    text = "₹${KhataMath.formatAmount(account.netBalance)}",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 22.sp,
+                                    color = balanceColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         if (account.phone.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(8.dp))
                             Button(
                                 onClick = {
                                     val msg = KhataBalanceHelper.buildWhatsAppReminderText(

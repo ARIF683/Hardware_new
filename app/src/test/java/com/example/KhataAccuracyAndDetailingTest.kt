@@ -503,5 +503,110 @@ class KhataAccuracyAndDetailingTest {
         composeRule.onNodeWithTag("khata_edit_account_button").assertIsDisplayed()
         composeRule.onNodeWithTag("khata_delete_account_button").assertDoesNotExist()
         composeRule.onNodeWithText("OVER LIMIT").assertIsDisplayed()
+
+        // Tapping customer avatar in detail screen opens the photo viewer/picker dialog
+        composeRule.onNodeWithTag("khata_detail_avatar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("khata_photo_viewer_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("khata_photo_gallery_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("khata_photo_camera_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("khata_photo_viewer_close").performClick()
+        composeRule.waitForIdle()
+    }
+
+    // ------------------------------------------------------------------
+    // 9. Customer Photo Metadata Round-Trip, Sync Preservation & Add Dialog UI
+    // ------------------------------------------------------------------
+    @Test
+    fun `customer photoUrl round-trips in KhataMetaCodec and persists across saveLedgerAccount`() = runTest {
+        val db = buildTestDb()
+        try {
+            val repo = buildRepo(db)
+            val meta = KhataAccountMeta(
+                cleanNotes = "VIP retail customer",
+                gstin = "27AABCU9603R1ZM",
+                creditDays = 15,
+                siteOrTag = "Main Bazaar",
+                archived = false,
+                photoUrl = "https://res.cloudinary.com/demo/image/upload/v1/customer_raj.jpg"
+            )
+            val encoded = KhataMetaCodec.encodeAccountMeta(meta)
+            assertFalse(encoded.isBlank())
+            assertEquals("VIP retail customer", KhataMetaCodec.cleanAccountNotes(encoded))
+
+            val parsed = KhataMetaCodec.parseAccountMeta(encoded)
+            assertEquals(meta.photoUrl, parsed.photoUrl)
+            assertEquals("27AABCU9603R1ZM", parsed.gstin)
+            assertEquals(15, parsed.creditDays)
+            assertEquals("Main Bazaar", parsed.siteOrTag)
+
+            repo.saveLedgerAccount(
+                LedgerAccount(
+                    id = "cust-photo-1",
+                    name = "Rajesh Hardware",
+                    phone = "9820012345",
+                    type = "CUSTOMER",
+                    netBalance = 250.0,
+                    notes = encoded,
+                    createdAt = "2026-12-01",
+                    updatedAt = "2026-12-01"
+                )
+            )
+
+            val saved = db.ledgerDao().getAccountById("cust-photo-1")!!
+            assertEquals(meta.photoUrl, KhataMetaCodec.parseAccountMeta(saved.notes).photoUrl)
+
+            // Updating account metadata to remove photo clears photoUrl while keeping cleanNotes intact
+            val clearedNotes = KhataMetaCodec.encodeAccountMeta(parsed.copy(photoUrl = ""))
+            repo.saveLedgerAccount(saved.copy(notes = clearedNotes))
+            val updated = db.ledgerDao().getAccountById("cust-photo-1")!!
+            val updatedMeta = KhataMetaCodec.parseAccountMeta(updated.notes)
+            assertEquals("", updatedMeta.photoUrl)
+            assertEquals("VIP retail customer", updatedMeta.cleanNotes)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `addAccountDialog displays customer photo picker actions`() {
+        val db = AppDatabase.getDatabase(app)
+        runBlocking {
+            db.ledgerDao().insertAccount(
+                LedgerAccount(
+                    id = "cust-list-photo",
+                    name = "Suresh Traders",
+                    phone = "9876500000",
+                    type = "CUSTOMER",
+                    netBalance = 500.0,
+                    notes = KhataMetaCodec.encodeAccountMeta(
+                        KhataAccountMeta(photoUrl = "https://example.com/suresh.jpg")
+                    ),
+                    createdAt = "2026-12-01",
+                    updatedAt = "2026-12-01"
+                )
+            )
+        }
+        BankingPreferenceManager(app)
+        val vm = StockViewModel(app)
+        composeRule.setContent {
+            StockManagerTheme {
+                LedgerScreen(viewModel = vm)
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.waitUntil(timeoutMillis = 3000) {
+            composeRule.onAllNodes(
+                androidx.compose.ui.test.hasTestTag("khata_account_avatar_cust-list-photo"),
+                useUnmergedTree = true
+            ).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("khata_account_avatar_cust-list-photo", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("khata_add_account_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("khata_photo_gallery_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("khata_photo_camera_button").assertIsDisplayed()
     }
 }
