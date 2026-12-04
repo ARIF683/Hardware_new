@@ -132,6 +132,7 @@ import com.example.util.BillAliasManager
 import com.example.util.GeminiBillScanner
 import com.example.util.ParsedBillResult
 import com.example.util.SmartScanHelper
+import com.example.util.SmartScanHelper.findActivity
 import com.example.util.rememberAppHaptics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -144,15 +145,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-private fun Context.findActivity(): Activity? {
-    var ctx: Context? = this
-    while (ctx is ContextWrapper) {
-        if (ctx is Activity) return ctx
-        ctx = ctx.baseContext
-    }
-    return null
-}
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BillScreen(viewModel: StockViewModel) {
     val haptics = rememberAppHaptics()
@@ -426,6 +419,7 @@ fun BillScreen(viewModel: StockViewModel) {
         appendNextCapture = append
         SmartScanHelper.requestStartScanIntent(
             activity = activity,
+            pageLimit = 6,
             onIntentSenderReady = { intentSender ->
                 try {
                     documentScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
@@ -1045,10 +1039,16 @@ fun BillScreen(viewModel: StockViewModel) {
                                 Spacer(modifier = Modifier.height(8.dp))
 
                                 // Add extra page chip row
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
+                                    AssistChip(
+                                        onClick = { launchSmartDocumentScanner(append = true) },
+                                        leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        label = { Text("Add Page (Scan)", fontSize = 11.sp) }
+                                    )
                                     AssistChip(
                                         onClick = { launchCameraWithPermission(append = true) },
                                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },

@@ -428,4 +428,110 @@ class BillScannerEnhancementTest {
         val availability = com.example.util.SmartScanHelper.checkAvailability(context)
         assertTrue(availability is com.example.util.SmartScanHelper.Availability.Available)
     }
+
+    @Test
+    fun `parseHardwareDetails extracts hardware specs, barcode, mrp, and bulk conversion`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        GeminiBillScanner.setSavedCustomApiKey(context, "AIzaSyTestFakeKeyHw123")
+
+        val hwJson = """
+            {
+              "name": "Harrison 65mm Brass Padlock",
+              "code": "HR-PL-65",
+              "barcode": "8901234567890",
+              "type": "Hardware",
+              "brand": "Harrison",
+              "size": "65mm",
+              "unit": "pcs",
+              "mrp": 420.0,
+              "cost": 290.0,
+              "price": 380.0,
+              "secondaryUnit": "box",
+              "conversionFactor": 6,
+              "aliases": "65mm lock|harrison lock|tala 65mm",
+              "notes": "Brass 7-lever padlock, 6 pcs per box"
+            }
+        """.trimIndent()
+
+        val interceptor = Interceptor { chain ->
+            val wrapped = JSONObject().put(
+                "candidates",
+                org.json.JSONArray().put(
+                    JSONObject().put(
+                        "content",
+                        JSONObject().put(
+                            "parts",
+                            org.json.JSONArray().put(JSONObject().put("text", hwJson))
+                        )
+                    )
+                )
+            )
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(wrapped.toString().toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+
+        GeminiBillScanner.customClientOverride = OkHttpClient.Builder().addInterceptor(interceptor).build()
+
+        val bitmap = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+        val details = GeminiBillScanner.parseHardwareDetails(listOf(bitmap), emptyList(), context)
+
+        assertEquals("Harrison 65mm Brass Padlock", details.name)
+        assertEquals("HR-PL-65", details.code)
+        assertEquals("8901234567890", details.barcode)
+        assertEquals("Hardware", details.type)
+        assertEquals("Harrison", details.brand)
+        assertEquals("65mm", details.size)
+        assertEquals("pcs", details.unit)
+        assertEquals(420.0, details.mrp, 0.01)
+        assertEquals(290.0, details.cost, 0.01)
+        assertEquals(380.0, details.price, 0.01)
+        assertEquals("box", details.secondaryUnit)
+        assertEquals(6.0, details.conversionFactor, 0.01)
+        assertTrue(details.aliases.contains("harrison lock"))
+
+        GeminiBillScanner.setSavedCustomApiKey(context, "")
+    }
+
+    @Test
+    fun `parseBillJsonResponse propagates extracted brand into new BillRowData`() {
+        val billJson = """
+            {
+              "supplierName": "Shakti Traders",
+              "billNumber": "ST-44",
+              "date": "03/12/2026",
+              "totalAmount": 600.0,
+              "itemsSubtotal": 600.0,
+              "items": [
+                {
+                  "rawParticulars": "Havells 16A MCB SP",
+                  "particulars": "Havells 16A MCB Single Pole",
+                  "packSize": "16A",
+                  "quantity": 4,
+                  "rate": 150.0,
+                  "amount": 600.0,
+                  "unit": "pcs",
+                  "category": "Electrical",
+                  "brand": "Havells",
+                  "skuCode": "DHMGCSPF016"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = GeminiBillScanner.parseBillJsonResponse(billJson, emptyList())
+        val rows = GeminiBillScanner.toBillRows(parsed, emptyList())
+        assertEquals(1, rows.size)
+        assertEquals("Havells", rows[0].brand)
+        assertEquals("Electrical", rows[0].type)
+        assertEquals("16A", rows[0].size)
+
+        val scanCapture = com.example.util.SmartScanHelper.extractScanCaptureSafely(null)
+        assertTrue(scanCapture.imageUris.isEmpty())
+        assertEquals(0, scanCapture.pageCount)
+    }
 }

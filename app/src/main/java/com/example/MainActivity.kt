@@ -201,6 +201,7 @@ fun MainAppRoot(viewModel: StockViewModel) {
     // Dialog states
     var itemForForm by remember { mutableStateOf<Item?>(null) }
     var showItemForm by remember { mutableStateOf(false) }
+    var startItemFormWithSmartScan by remember { mutableStateOf(false) }
     var itemForTransaction by remember { mutableStateOf<Item?>(null) }
     var transactionInitialAction by remember { mutableStateOf("in") }
     var showTransactionDialog by remember { mutableStateOf(false) }
@@ -586,6 +587,12 @@ fun MainAppRoot(viewModel: StockViewModel) {
                             viewModel = viewModel,
                             onOpenItemForm = {
                                 itemForForm = it
+                                startItemFormWithSmartScan = false
+                                showItemForm = true
+                            },
+                            onSmartScanHardwareItem = {
+                                itemForForm = null
+                                startItemFormWithSmartScan = true
                                 showItemForm = true
                             },
                             onOpenTransactionDialog = { targetItem, action ->
@@ -608,9 +615,11 @@ fun MainAppRoot(viewModel: StockViewModel) {
         ItemFormDialog(
             itemToEdit = itemForForm,
             viewModel = viewModel,
+            startWithSmartScan = startItemFormWithSmartScan,
             onDismiss = {
                 showItemForm = false
                 itemForForm = null
+                startItemFormWithSmartScan = false
             }
         )
     }

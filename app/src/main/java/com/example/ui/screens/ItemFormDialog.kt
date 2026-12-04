@@ -1,10 +1,17 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
@@ -33,7 +40,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,6 +74,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,21 +83,28 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import androidx.compose.runtime.LaunchedEffect
 import com.example.data.model.Item
 import com.example.ui.StockViewModel
 import com.example.ui.components.ValuePickerDialog
 import com.example.ui.theme.DangerRed
+import com.example.ui.theme.SuccessGreen
+import com.example.util.GeminiBillScanner
 import com.example.util.ImageModelHelper
+import com.example.util.SmartScanHelper
+import com.example.util.SmartScanHelper.findActivity
 import com.example.util.rememberAppHaptics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 @Composable
 fun ItemFormDialog(
     itemToEdit: Item?,
     viewModel: StockViewModel,
+    startWithSmartScan: Boolean = false,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -121,6 +139,149 @@ fun ItemFormDialog(
     var nfcTagId by remember(itemToEdit?.id) { mutableStateOf(itemToEdit?.nfcTagId ?: "") }
     var imageUrl by remember(itemToEdit?.id) { mutableStateOf(itemToEdit?.imageUrl) }
     var isUploadingImage by remember(itemToEdit?.id) { mutableStateOf(false) }
+
+    var isScanningHardware by remember(itemToEdit?.id) { mutableStateOf(false) }
+    var scannedSummaryNote by remember(itemToEdit?.id) { mutableStateOf<String?>(null) }
+    var scannedErrorNote by remember(itemToEdit?.id) { mutableStateOf<String?>(null) }
+    var lastScannedPhotoUri by remember(itemToEdit?.id) { mutableStateOf<Uri?>(null) }
+    val hardwareCameraUri = remember { mutableStateOf<Uri?>(null) }
+    var autoScanTriggered by remember(itemToEdit?.id, startWithSmartScan) { mutableStateOf(false) }
+
+    fun formatCleanNum(value: Double): String =
+        if (value <= 0.0) ""
+        else if (value % 1.0 == 0.0) value.toLong().toString()
+        else java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
+
+    fun processScannedHardwareUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        lastScannedPhotoUri = uris.firstOrNull()
+        scope.launch {
+            isScanningHardware = true
+            scannedErrorNote = null
+            scannedSummaryNote = null
+            try {
+                val bitmaps = withContext(Dispatchers.IO) {
+                    uris.mapNotNull { uri -> GeminiBillScanner.loadOrientedBitmap(context, uri) }
+                }
+                if (bitmaps.isEmpty()) {
+                    scannedErrorNote = "Could not load scanned hardware image."
+                    return@launch
+                }
+                val parsed = GeminiBillScanner.parseHardwareDetails(
+                    bitmaps = bitmaps,
+                    inventoryItems = allItems,
+                    context = context
+                )
+                if (parsed.name.isNotBlank()) name = parsed.name
+                if (parsed.code.isNotBlank()) code = parsed.code
+                if (parsed.barcode.isNotBlank()) barcode = parsed.barcode
+                if (parsed.type.isNotBlank()) type = parsed.type
+                if (parsed.brand.isNotBlank()) brand = parsed.brand
+                if (parsed.size.isNotBlank()) size = parsed.size
+                if (parsed.unit.isNotBlank()) unit = parsed.unit
+                if (parsed.mrp > 0.0) mrp = formatCleanNum(parsed.mrp)
+                if (parsed.cost > 0.0) cost = formatCleanNum(parsed.cost)
+                if (parsed.price > 0.0) price = formatCleanNum(parsed.price)
+                if (parsed.secondaryUnit.isNotBlank()) secondaryUnit = parsed.secondaryUnit
+                if (parsed.conversionFactor > 1.0) conversionFactor = formatCleanNum(parsed.conversionFactor)
+                if (parsed.aliases.isNotBlank()) aliases = parsed.aliases
+
+                scannedSummaryNote = parsed.notes.ifBlank {
+                    "Hardware details captured${if (parsed.brand.isNotBlank()) " (${parsed.brand})" else ""} — review fields & tap Save."
+                }
+                haptics.confirm()
+                viewModel.showToast("✨ Hardware details captured!")
+            } catch (e: Exception) {
+                scannedErrorNote = e.message ?: "Failed to read hardware details."
+                viewModel.showToast("Scan failed: ${e.message}")
+            } finally {
+                isScanningHardware = false
+            }
+        }
+    }
+
+    val hardwareDocScannerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val uris = SmartScanHelper.extractScannedUrisSafely(result.data)
+            processScannedHardwareUris(uris)
+        }
+    }
+
+    val hardwareCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = hardwareCameraUri.value
+        if (success && uri != null) {
+            processScannedHardwareUris(listOf(uri))
+        }
+    }
+
+    fun launchHardwareCameraFallback() {
+        try {
+            val scansDir = File(context.cacheDir, "scans").apply { mkdirs() }
+            val cacheFile = File.createTempFile("hw_scan_${System.currentTimeMillis()}", ".jpg", scansDir)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", cacheFile)
+            hardwareCameraUri.value = uri
+            hardwareCameraLauncher.launch(uri)
+        } catch (t: Throwable) {
+            viewModel.showToast("Camera error: ${t.message ?: "unable to launch camera"}")
+        }
+    }
+
+    val hardwareCameraPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchHardwareCameraFallback()
+        } else {
+            viewModel.showToast("Camera permission is required to capture hardware details.")
+        }
+    }
+
+    fun launchHardwareCameraWithPerm() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            launchHardwareCameraFallback()
+        } else {
+            try {
+                hardwareCameraPermLauncher.launch(Manifest.permission.CAMERA)
+            } catch (t: Throwable) {
+                viewModel.showToast("Camera permission error: ${t.message}")
+            }
+        }
+    }
+
+    fun launchHardwareSmartScan() {
+        val activity = context.findActivity()
+        if (activity == null) {
+            launchHardwareCameraWithPerm()
+            return
+        }
+        SmartScanHelper.requestStartScanIntent(
+            activity = activity,
+            pageLimit = 2,
+            onIntentSenderReady = { intentSender ->
+                try {
+                    hardwareDocScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                } catch (_: Throwable) {
+                    viewModel.showToast("Smart Scanner unavailable; opening Camera instead.")
+                    launchHardwareCameraWithPerm()
+                }
+            },
+            onFallbackRequired = { reason ->
+                viewModel.showToast("$reason — opening Camera instead.")
+                launchHardwareCameraWithPerm()
+            }
+        )
+    }
+
+    LaunchedEffect(startWithSmartScan) {
+        if (startWithSmartScan && !autoScanTriggered) {
+            autoScanTriggered = true
+            launchHardwareSmartScan()
+        }
+    }
 
     // Android Photo Picker
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -228,7 +389,133 @@ fun ItemFormDialog(
                     fontWeight = FontWeight.Bold
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // ML Kit Smart Document Scanner for Hardware Labels, Boxes & Spec Tags
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DocumentScanner,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Smart Scan Box / Label",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Auto-crop & fill name, brand, size, MRP & barcode",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Button(
+                                onClick = { launchHardwareSmartScan() },
+                                enabled = !isScanningHardware,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("item_form_smart_scan_button")
+                            ) {
+                                if (isScanningHardware) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                } else {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("Scan", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        if (isScanningHardware) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Reading hardware specs, MRP & packaging details...",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        } else if (!scannedSummaryNote.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = SuccessGreen, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = scannedSummaryNote ?: "",
+                                    fontSize = 11.sp,
+                                    color = SuccessGreen,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            val scanUri = lastScannedPhotoUri
+                            if (scanUri != null && !isUploadingImage) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            isUploadingImage = true
+                                            try {
+                                                val bytes = withContext(Dispatchers.IO) {
+                                                    val bmp = GeminiBillScanner.loadOrientedBitmap(context, scanUri, 1024)
+                                                    if (bmp != null) {
+                                                        val bos = ByteArrayOutputStream()
+                                                        bmp.compress(Bitmap.CompressFormat.JPEG, 85, bos)
+                                                        bos.toByteArray()
+                                                    } else null
+                                                }
+                                                if (bytes != null && bytes.isNotEmpty()) {
+                                                    val res = viewModel.uploadItemImage(bytes)
+                                                    if (res.isSuccess) {
+                                                        imageUrl = res.getOrNull()
+                                                        viewModel.showToast("Scanned crop attached as item photo ✓")
+                                                    } else {
+                                                        viewModel.showToast("Upload failed: ${res.exceptionOrNull()?.message}")
+                                                    }
+                                                }
+                                            } catch (e: Exception) {
+                                                viewModel.showToast("Image attach error: ${e.message}")
+                                            } finally {
+                                                isUploadingImage = false
+                                            }
+                                        }
+                                    },
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 34.dp)
+                                ) {
+                                    Text("Use Scanned Crop as Item Photo", fontSize = 11.sp)
+                                }
+                            }
+                        } else if (!scannedErrorNote.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = scannedErrorNote ?: "",
+                                fontSize = 11.sp,
+                                color = DangerRed
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // Image Picker & Preview Card
                 Surface(

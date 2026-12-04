@@ -33,11 +33,30 @@ data class ParsedBillItem(
     val packSize: String = "",
     val unit: String = "pcs",
     val category: String = "",
+    val brand: String = "",
+    val skuCode: String = "",
     var matchedItem: Item? = null,
     var confidence: String = "auto", // "high", "medium", "new", "low"
     val rawParticulars: String = particulars,
     val reportedAmount: Double = amount,
     val mathMismatch: Boolean = false
+)
+
+data class ParsedHardwareDetails(
+    val name: String = "",
+    val code: String = "",
+    val barcode: String = "",
+    val type: String = "",
+    val brand: String = "",
+    val size: String = "",
+    val unit: String = "pcs",
+    val mrp: Double = 0.0,
+    val cost: Double = 0.0,
+    val price: Double = 0.0,
+    val secondaryUnit: String = "",
+    val conversionFactor: Double = 1.0,
+    val aliases: String = "",
+    val notes: String = ""
 )
 
 data class ParsedBillResult(
@@ -335,6 +354,8 @@ $inventoryReference
             put("amount", numProp("Printed/written line total amount (rate * quantity)"))
             put("unit", strProp("Unit such as pcs, can, drum, ltr, kg, mtr, box"))
             put("category", strProp("Category such as Paints, Hardware, Electrical, Plumbing, General"))
+            put("brand", strProp("Manufacturer or paint/hardware brand if visible, e.g. Asian Paints, Harrison, Havells"))
+            put("skuCode", strProp("Manufacturer SKU, HSN, shade code, or model code if printed"))
             put("matchedItemName", strProp("Exact matching item name from catalog, or empty string"))
         }
 
@@ -374,7 +395,8 @@ $inventoryReference
         userPrompt: String,
         encodedImages: List<String>,
         includeStrictSchema: Boolean = true,
-        includeSystemInstruction: Boolean = true
+        includeSystemInstruction: Boolean = true,
+        schemaOverride: JSONObject? = null
     ): JSONObject {
         val parts = JSONArray().apply {
             put(
@@ -403,7 +425,7 @@ $inventoryReference
             put("temperature", 0.0)
             put("responseMimeType", "application/json")
             if (includeStrictSchema) {
-                put("responseSchema", buildBillResponseSchema())
+                put("responseSchema", schemaOverride ?: buildBillResponseSchema())
             }
         }
 
@@ -517,20 +539,145 @@ $inventoryReference
         }
     }
 
+    internal fun buildHardwareResponseSchema(): JSONObject {
+        fun strProp(desc: String) = JSONObject().put("type", "STRING").put("description", desc)
+        fun numProp(desc: String) = JSONObject().put("type", "NUMBER").put("description", desc)
+
+        val props = JSONObject().apply {
+            put("name", strProp("Clean canonical hardware/paint product name, including shade or variant if printed"))
+            put("code", strProp("Model number, SKU, part code, or paint shade code (empty if not printed)"))
+            put("barcode", strProp("Numeric EAN-13/UPC/GTIN barcode digits printed below barcode lines (empty if none)"))
+            put("type", strProp("Store category: Paints, Hardware, Electrical, Plumbing, Sanitary, Fasteners, Tools, Adhesives, or General"))
+            put("brand", strProp("Manufacturer brand name, e.g. Asian Paints, Berger, Havells, Finolex, Bosch, Godrej"))
+            put("size", strProp("Pack size, weight, volume, or dimension such as 1L, 500ml, 35mm, 2 inch, 16A, 15m"))
+            put("unit", strProp("Selling base unit: pcs, can, ltr, kg, box, pack, m, set, pair, roll, sheet"))
+            put("mrp", numProp("Printed MRP in INR (0 if not printed)"))
+            put("cost", numProp("Wholesale/trade purchase price per base unit if printed (0 if unknown)"))
+            put("price", numProp("Suggested retail selling price per base unit (usually MRP or discounted MRP; 0 if unknown)"))
+            put("secondaryUnit", strProp("Bulk carton/box/outer packaging unit if printed, e.g. box, carton, pack (empty if single item)"))
+            put("conversionFactor", numProp("Count of base units inside 1 bulk carton/box if stated (e.g. '12 pcs / box' -> 12; default 1)"))
+            put("aliases", strProp("Pipe-separated '|' shorthand aliases or paint shade variations for fast shop lookup"))
+            put("notes", strProp("Brief summary of hardware specifications read from the scanned label/packaging"))
+        }
+
+        return JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", props)
+            put("required", JSONArray(listOf("name", "type", "brand", "size", "unit")))
+        }
+    }
+
+    suspend fun parseHardwareDetails(
+        bitmaps: List<Bitmap>,
+        inventoryItems: List<Item>,
+        context: Context? = null
+    ): ParsedHardwareDetails = withContext(Dispatchers.IO) {
+        if (bitmaps.isEmpty()) {
+            throw IllegalArgumentException("At least one product/label image is required.")
+        }
+
+        val customKey = if (context != null) {
+            getSavedCustomApiKey(context).trim()
+                .takeIf { it.isNotBlank() && it != "MY_GEMINI_KEY" && it != "MY_GEMINI_API_KEY" }
+                .orEmpty()
+        } else ""
+        val userJwt = if (context != null) {
+            com.example.data.auth.AuthManager(context).activeAccessToken().trim()
+        } else ""
+        val useEdgeProxy = customKey.isBlank() && isSupabaseConfigured() && userJwt.isNotBlank()
+
+        if (customKey.isBlank() && !useEdgeProxy) {
+            throw IllegalStateException("Smart Hardware Scan requires an active cloud sign-in or a custom Gemini API key in Scanner Settings.")
+        }
+
+        val existingTypes = inventoryItems.map { it.type.trim() }.filter { it.isNotBlank() }.distinct().take(25).joinToString(", ")
+        val existingBrands = inventoryItems.map { it.brand.trim() }.filter { it.isNotBlank() }.distinct().take(25).joinToString(", ")
+
+        val systemPrompt = """
+You are an expert product-cataloging OCR assistant for Indian hardware, paint, electrical, plumbing, sanitary, and tool retail stores.
+Inspect all provided cropped document/label image(s) (front packaging, MRP sticker, technical spec box, barcode tag, or catalog sheet).
+Extract clean, accurate hardware item metadata matching the store's naming conventions.
+Prefer existing store categories when appropriate: [$existingTypes]
+Known store brands for consistent spelling: [$existingBrands]
+Rules:
+- Read MRP carefully (e.g. "M.R.P. ₹ 450.00 (Incl. of all taxes)" -> mrp = 450.0, price = 450.0).
+- Read net quantity/size accurately (e.g. "Net Vol 1L", "500 ml", "Size: 65 mm", "32A 240V", "25 mm x 3 m").
+- Detect bulk packaging counts (e.g. "Contents: 12 Nos", "Pack of 10", "1 Box = 24 Pcs") -> set secondaryUnit = "box" (or "pack") and conversionFactor = 12 (or 10 / 24).
+- Include exact EAN/UPC numeric barcode if printed under bars, and model/part/shade code in `code`.
+- Suggest 2-3 handy shop search aliases separated by '|' in `aliases` (e.g. "phirozi|firozi|turquoise 1l").
+""".trimIndent()
+
+        val encodedImages = bitmaps.map { bitmapToBase64(it) }
+        val userPrompt = if (encodedImages.size == 1) {
+            "Extract all hardware item details (name, brand, model/SKU code, barcode, category, size, unit, MRP, carton conversion, and aliases) from this scanned packaging/label."
+        } else {
+            "Combine front & back/sticker details from these ${encodedImages.size} scanned images of the hardware product into one complete item record."
+        }
+
+        val rawJson = executeGeminiWithSchemaFallback(
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            encodedImages = encodedImages,
+            customKey = customKey,
+            userJwt = userJwt,
+            schemaOverride = buildHardwareResponseSchema()
+        )
+        parseHardwareJsonResponse(rawJson)
+    }
+
+    internal fun parseHardwareJsonResponse(responseJsonText: String): ParsedHardwareDetails {
+        val obj = JSONObject(responseJsonText)
+        val name = obj.optString("name", "").trim()
+        val code = obj.optString("code", "").trim()
+        val barcode = obj.optString("barcode", "").trim()
+        val type = obj.optString("type", "").trim()
+        val brand = obj.optString("brand", "").trim()
+        val size = obj.optString("size", "").trim()
+        val unit = obj.optString("unit", "pcs").ifBlank { "pcs" }.trim()
+        val mrp = obj.safeDouble("mrp", 0.0).coerceAtLeast(0.0)
+        val cost = obj.safeDouble("cost", 0.0).coerceAtLeast(0.0)
+        val rawPrice = obj.safeDouble("price", 0.0).coerceAtLeast(0.0)
+        val price = if (rawPrice > 0.0) rawPrice else mrp
+        val secondaryUnit = obj.optString("secondaryUnit", "").trim()
+        val conversionFactor = obj.safeDouble("conversionFactor", 1.0).let { if (it > 1.0) it else 1.0 }
+        val aliases = obj.optString("aliases", "").trim()
+        val notes = obj.optString("notes", "").trim()
+
+        return ParsedHardwareDetails(
+            name = name,
+            code = code,
+            barcode = barcode,
+            type = type,
+            brand = brand,
+            size = size,
+            unit = unit,
+            mrp = mrp,
+            cost = cost,
+            price = price,
+            secondaryUnit = secondaryUnit,
+            conversionFactor = conversionFactor,
+            aliases = aliases,
+            notes = notes
+        )
+    }
+
     private fun executeGeminiWithSchemaFallback(
         systemPrompt: String,
         userPrompt: String,
         encodedImages: List<String>,
         customKey: String,
-        userJwt: String
+        userJwt: String,
+        schemaOverride: JSONObject? = null
     ): String {
+        val schema = schemaOverride ?: buildBillResponseSchema()
         return try {
             val strictPayload = buildRequestPayload(
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
                 encodedImages = encodedImages,
                 includeStrictSchema = true,
-                includeSystemInstruction = true
+                includeSystemInstruction = true,
+                schemaOverride = schema
             )
             extractResponseJsonText(dispatchRequest(strictPayload, customKey, userJwt))
         } catch (e: Exception) {
@@ -548,7 +695,8 @@ $inventoryReference
                 userPrompt = userPrompt,
                 encodedImages = encodedImages,
                 includeStrictSchema = false,
-                includeSystemInstruction = false
+                includeSystemInstruction = false,
+                schemaOverride = schema
             )
             extractResponseJsonText(dispatchRequest(compatPayload, customKey, userJwt))
         }
@@ -723,6 +871,8 @@ $inventoryReference
             val packSize = itemObj.optString("packSize", "").trim()
             val unit = itemObj.optString("unit", "pcs").ifBlank { "pcs" }.trim()
             val category = itemObj.optString("category", "").trim()
+            val brand = itemObj.optString("brand", "").trim()
+            val skuCode = itemObj.optString("skuCode", "").trim()
             val suggestedMatchName = itemObj.optString("matchedItemName", "").trim()
 
             // Verify AI suggestion doesn't violate pack-size constraints before blindly accepting
@@ -754,6 +904,8 @@ $inventoryReference
                     packSize = packSize,
                     unit = unit,
                     category = category,
+                    brand = brand,
+                    skuCode = skuCode,
                     matchedItem = matched,
                     confidence = confidence,
                     rawParticulars = rawParticulars,
@@ -1019,10 +1171,10 @@ $inventoryReference
                 name = finalName,
                 rate = item.rate,
                 qty = item.quantity,
-                type = matched?.type ?: item.category,
-                brand = matched?.brand ?: "",
-                size = matched?.size ?: item.packSize,
-                unit = matched?.unit ?: item.unit,
+                type = matched?.type?.ifBlank { item.category } ?: item.category,
+                brand = matched?.brand?.ifBlank { item.brand } ?: item.brand,
+                size = matched?.size?.ifBlank { item.packSize } ?: item.packSize,
+                unit = matched?.unit?.ifBlank { item.unit } ?: item.unit,
                 matchedItem = matched,
                 include = true,
                 updateCost = true,

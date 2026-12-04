@@ -2,9 +2,11 @@ package com.example.util
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.core.content.pm.PackageInfoCompat
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
@@ -12,8 +14,8 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 
 /**
  * Safe preflight & launcher wrapper for Google ML Kit Document Scanner.
- * Prevents crashes on devices/emulators/Play Services states where MlKitContext,
- * Google Play Services docscan activity, or dynamic modules are unavailable.
+ * Supports multi-page bill scanning as well as compact hardware box/label scanning,
+ * with automatic mode fallback (FULL -> BASE_WITH_FILTER) and device compatibility checks.
  */
 object SmartScanHelper {
     const val GMS_PACKAGE = "com.google.android.gms"
@@ -23,6 +25,21 @@ object SmartScanHelper {
     sealed class Availability {
         data object Available : Availability()
         data class Unavailable(val reason: String) : Availability()
+    }
+
+    data class ScanCaptureResult(
+        val imageUris: List<Uri> = emptyList(),
+        val pdfUri: Uri? = null,
+        val pageCount: Int = imageUris.size
+    )
+
+    fun Context.findActivity(): Activity? {
+        var ctx: Context? = this
+        while (ctx is ContextWrapper) {
+            if (ctx is Activity) return ctx
+            ctx = ctx.baseContext
+        }
+        return null
     }
 
     /**
@@ -58,12 +75,39 @@ object SmartScanHelper {
         return Availability.Available
     }
 
+    internal fun buildScannerOptions(
+        pageLimit: Int = 6,
+        scannerMode: Int = GmsDocumentScannerOptions.SCANNER_MODE_FULL,
+        allowGalleryImport: Boolean = true,
+        includePdf: Boolean = false
+    ): GmsDocumentScannerOptions {
+        val builder = GmsDocumentScannerOptions.Builder()
+            .setScannerMode(scannerMode)
+            .setGalleryImportAllowed(allowGalleryImport)
+            .setPageLimit(pageLimit.coerceIn(1, 20))
+
+        if (includePdf) {
+            builder.setResultFormats(
+                GmsDocumentScannerOptions.RESULT_FORMAT_JPEG,
+                GmsDocumentScannerOptions.RESULT_FORMAT_PDF
+            )
+        } else {
+            builder.setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+        }
+        return builder.build()
+    }
+
     /**
      * Ensures MlKitContext is initialized if needed (handles edge cases where
      * MlKitInitProvider was bypassed or delayed) and invokes ML Kit getStartScanIntent safely.
+     * Automatically retries SCANNER_MODE_BASE_WITH_FILTER if SCANNER_MODE_FULL fails.
      */
     fun requestStartScanIntent(
         activity: Activity,
+        pageLimit: Int = 6,
+        scannerMode: Int = GmsDocumentScannerOptions.SCANNER_MODE_FULL,
+        allowGalleryImport: Boolean = true,
+        includePdf: Boolean = false,
         onIntentSenderReady: (IntentSender) -> Unit,
         onFallbackRequired: (String) -> Unit
     ) {
@@ -80,47 +124,68 @@ object SmartScanHelper {
             Availability.Available -> Unit
         }
 
-        // Safely initialize MlKitContext if ContentProvider didn't run (e.g. non-standard startup)
         try {
             val clazz = Class.forName("com.google.mlkit.common.sdkinternal.MlKitContext")
             val method = clazz.getMethod("initializeIfNeeded", Context::class.java)
             method.invoke(null, activity.applicationContext)
         } catch (_: Throwable) {
-            // If MlKitContext is already initialized, invoke or ignore cleanly; client call below handles real errors
+            // Safe best-effort init; real failures handled below
         }
 
-        try {
-            val options = GmsDocumentScannerOptions.Builder()
-                .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
-                .setGalleryImportAllowed(true)
-                .setPageLimit(6)
-                .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
-                .build()
+        fun launchMode(mode: Int, allowFilterRetry: Boolean) {
+            try {
+                val options = buildScannerOptions(
+                    pageLimit = pageLimit,
+                    scannerMode = mode,
+                    allowGalleryImport = allowGalleryImport,
+                    includePdf = includePdf
+                )
 
-            GmsDocumentScanning.getClient(options)
-                .getStartScanIntent(activity)
-                .addOnSuccessListener { intentSender ->
-                    try {
-                        onIntentSenderReady(intentSender)
-                    } catch (t: Throwable) {
-                        onFallbackRequired(t.message ?: "Could not open Smart Scanner")
+                GmsDocumentScanning.getClient(options)
+                    .getStartScanIntent(activity)
+                    .addOnSuccessListener { intentSender ->
+                        try {
+                            onIntentSenderReady(intentSender)
+                        } catch (t: Throwable) {
+                            onFallbackRequired(t.message ?: "Could not open Smart Scanner")
+                        }
                     }
+                    .addOnFailureListener { e ->
+                        if (allowFilterRetry && mode == GmsDocumentScannerOptions.SCANNER_MODE_FULL) {
+                            launchMode(GmsDocumentScannerOptions.SCANNER_MODE_BASE_WITH_FILTER, allowFilterRetry = false)
+                        } else {
+                            onFallbackRequired(e.message ?: "Smart Scanner unavailable on this device")
+                        }
+                    }
+            } catch (t: Throwable) {
+                if (allowFilterRetry && mode == GmsDocumentScannerOptions.SCANNER_MODE_FULL) {
+                    launchMode(GmsDocumentScannerOptions.SCANNER_MODE_BASE_WITH_FILTER, allowFilterRetry = false)
+                } else {
+                    onFallbackRequired(t.message ?: "Smart Scanner initialization failed")
                 }
-                .addOnFailureListener { e ->
-                    onFallbackRequired(e.message ?: "Smart Scanner unavailable on this device")
-                }
-        } catch (t: Throwable) {
-            onFallbackRequired(t.message ?: "Smart Scanner initialization failed")
+            }
         }
+
+        launchMode(scannerMode, allowFilterRetry = true)
     }
 
-    fun extractScannedUrisSafely(data: Intent?): List<android.net.Uri> {
-        if (data == null) return emptyList()
+    fun extractScannedUrisSafely(data: Intent?): List<Uri> =
+        extractScanCaptureSafely(data).imageUris
+
+    fun extractScanCaptureSafely(data: Intent?): ScanCaptureResult {
+        if (data == null) return ScanCaptureResult()
         return try {
             val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(data)
-            scanResult?.pages?.map { it.imageUri }.orEmpty()
+                ?: return ScanCaptureResult()
+            val uris = scanResult.pages?.map { it.imageUri }.orEmpty()
+            val pdf = scanResult.pdf
+            ScanCaptureResult(
+                imageUris = uris,
+                pdfUri = pdf?.uri,
+                pageCount = pdf?.pageCount ?: uris.size
+            )
         } catch (_: Throwable) {
-            emptyList()
+            ScanCaptureResult()
         }
     }
 }

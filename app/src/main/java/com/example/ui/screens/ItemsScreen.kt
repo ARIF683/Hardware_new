@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
@@ -112,6 +113,7 @@ import kotlinx.coroutines.withContext
 fun ItemsScreen(
     viewModel: StockViewModel,
     onOpenItemForm: (Item?) -> Unit,
+    onSmartScanHardwareItem: () -> Unit = {},
     onOpenTransactionDialog: (Item, String) -> Unit = { _, _ -> }
 ) {
     val ext = LocalExtendedColors.current
@@ -549,6 +551,26 @@ fun ItemsScreen(
                         )
                     }
                 }
+
+                // ML Kit Document Scanner for Hardware Item Box / Label
+                Surface(
+                    onClick = { onSmartScanHardwareItem() },
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (ext.isDark) 0.16f else 0.10f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("items_smart_scan_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.DocumentScanner,
+                            contentDescription = "Smart Scan Hardware Box or Label",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
             }
 
             // 3. Category Pills with Count Badges
@@ -697,6 +719,14 @@ fun ItemsScreen(
                                 showColorMachineDialog = true
                             },
                             leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Smart Scan Hardware Item") },
+                            onClick = {
+                                showToolsMenu = false
+                                onSmartScanHardwareItem()
+                            },
+                            leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
                         )
                         DropdownMenuItem(
                             text = { Text("Camera / Scan Bill") },
