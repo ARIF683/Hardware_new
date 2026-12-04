@@ -29,6 +29,7 @@ import com.example.util.DateTimeHelper
 import com.example.util.InvoicePrintManager
 import com.example.util.KhataAccountMeta
 import com.example.util.KhataBalanceHelper
+import com.example.util.KhataBillPhoto
 import com.example.util.KhataEntryMeta
 import com.example.util.KhataMath
 import com.example.util.KhataMetaCodec
@@ -494,6 +495,10 @@ class KhataAccuracyAndDetailingTest {
         composeRule.onNodeWithTag("khata_customers_tab").assertIsDisplayed()
         composeRule.onNodeWithTag("khata_contractors_tab").assertIsDisplayed()
         composeRule.onNodeWithTag("khata_suppliers_tab").assertIsDisplayed()
+        composeRule.waitUntil(timeoutMillis = 6000) {
+            composeRule.onAllNodes(androidx.compose.ui.test.hasText("OVERDUE"))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("OVERDUE").assertIsDisplayed()
         composeRule.onNodeWithText("LIMIT EXCEEDED").assertIsDisplayed()
 
@@ -608,5 +613,166 @@ class KhataAccuracyAndDetailingTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("khata_photo_gallery_button").assertIsDisplayed()
         composeRule.onNodeWithTag("khata_photo_camera_button").assertIsDisplayed()
+    }
+
+    // ------------------------------------------------------------------
+    // 10. Raw Bill Photos (Uncropped): Entry & Account Metadata + UI Flow
+    // ------------------------------------------------------------------
+    @Test
+    fun `raw bill photos round-trip in KhataMetaCodec and persist via repository`() = runTest {
+        val db = buildTestDb()
+        try {
+            val repo = buildRepo(db)
+            val standaloneBill = KhataBillPhoto(
+                id = "rb-1",
+                url = "https://res.cloudinary.com/demo/image/upload/v1/raw_parchi_1.jpg",
+                note = "Parchi #14",
+                uploadedAt = "2026-12-04"
+            )
+            val accMeta = KhataAccountMeta(
+                cleanNotes = "Credit party",
+                photoUrl = "https://example.com/avatar.jpg",
+                billPhotos = listOf(standaloneBill)
+            )
+            val encodedAccNotes = KhataMetaCodec.encodeAccountMeta(accMeta)
+            assertEquals("Credit party", KhataMetaCodec.cleanAccountNotes(encodedAccNotes))
+            val parsedAcc = KhataMetaCodec.parseAccountMeta(encodedAccNotes)
+            assertEquals(1, parsedAcc.billPhotos.size)
+            assertEquals(standaloneBill.url, parsedAcc.billPhotos.first().url)
+            assertEquals("Parchi #14", parsedAcc.billPhotos.first().note)
+
+            repo.saveLedgerAccount(
+                LedgerAccount(
+                    id = "cust-raw-1",
+                    name = "Patel Hardware",
+                    phone = "9820098200",
+                    type = "CUSTOMER",
+                    netBalance = 0.0,
+                    notes = encodedAccNotes,
+                    createdAt = "2026-12-04",
+                    updatedAt = "2026-12-04"
+                )
+            )
+
+            val entryBillUrl = "https://res.cloudinary.com/demo/image/upload/v1/raw_entry_bill.jpg"
+            val res = repo.addLedgerEntry(
+                accountId = "cust-raw-1",
+                type = "GAVE",
+                amount = 1450.0,
+                date = "2026-12-04",
+                description = "Paints & rollers",
+                billRef = "INV-204",
+                paymentMode = "Credit Bill",
+                billPhotoUrl = entryBillUrl
+            )
+            assertTrue(res.isSuccess)
+
+            val savedAcc = db.ledgerDao().getAccountById("cust-raw-1")!!
+            assertEquals(1, KhataMetaCodec.parseAccountMeta(savedAcc.notes).billPhotos.size)
+
+            val savedEntries = db.ledgerDao().getEntriesForAccountOnce("cust-raw-1")
+            assertEquals(1, savedEntries.size)
+            val entryMeta = KhataMetaCodec.parseEntryMeta(savedEntries.first().description)
+            assertEquals("Paints & rollers", entryMeta.cleanDescription)
+            assertEquals(entryBillUrl, entryMeta.billPhotoUrl)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `ledgerDetail displays uncropped entry bill thumbnail, full viewer, and customer raw bills dialog`() {
+        val db = AppDatabase.getDatabase(app)
+        runBlocking {
+            db.ledgerDao().insertAccount(
+                LedgerAccount(
+                    id = "cust-raw-ui",
+                    name = "Sharma Contractors",
+                    phone = "9811198111",
+                    type = "CUSTOMER",
+                    netBalance = 2200.0,
+                    notes = KhataMetaCodec.encodeAccountMeta(
+                        KhataAccountMeta(
+                            billPhotos = listOf(
+                                KhataBillPhoto(
+                                    id = "rb-ui-1",
+                                    url = "https://example.com/standalone_bill.jpg",
+                                    note = "Handwritten Slip",
+                                    uploadedAt = "2026-12-04"
+                                )
+                            )
+                        )
+                    ),
+                    createdAt = "2026-12-04",
+                    updatedAt = "2026-12-04"
+                )
+            )
+            db.ledgerDao().insertEntry(
+                LedgerEntry(
+                    id = "e-raw-ui",
+                    accountId = "cust-raw-ui",
+                    type = "GAVE",
+                    amount = 2200.0,
+                    balanceAfter = 2200.0,
+                    date = "2026-12-04",
+                    description = KhataMetaCodec.encodeEntryMeta(
+                        KhataEntryMeta(
+                            cleanDescription = "Cement & pipes",
+                            paymentMode = "Credit Bill",
+                            billPhotoUrl = "https://example.com/entry_bill.jpg"
+                        )
+                    ),
+                    billRef = "B-404",
+                    createdAt = "2026-12-04T10:00:00Z"
+                )
+            )
+        }
+
+        BankingPreferenceManager(app)
+        val vm = StockViewModel(app)
+        composeRule.setContent {
+            StockManagerTheme {
+                LedgerScreen(viewModel = vm)
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.waitUntil(timeoutMillis = 6000) {
+            composeRule.onAllNodes(androidx.compose.ui.test.hasTestTag("khata_account_card_cust-raw-ui"))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("khata_account_card_cust-raw-ui").performClick()
+        composeRule.waitForIdle()
+
+        // Summary card shows combined Raw Bill Photos (2) button
+        composeRule.onNodeWithTag("khata_detail_raw_bills_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Raw Bill Photos (2) · Upload / View Uncropped").assertIsDisplayed()
+
+        // Entry card displays uncropped thumbnail; tapping opens FullRawBillPhotoDialog
+        composeRule.waitUntil(timeoutMillis = 3000) {
+            composeRule.onAllNodes(androidx.compose.ui.test.hasTestTag("khata_entry_bill_thumbnail_e-raw-ui"))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("khata_entry_bill_thumbnail_e-raw-ui").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("khata_full_raw_bill_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("khata_full_raw_bill_image").assertIsDisplayed()
+        composeRule.onNodeWithTag("khata_full_raw_bill_close").performClick()
+        composeRule.waitForIdle()
+
+        // Tapping Raw Bill Photos button opens CustomerRawBillsDialog with gallery & camera actions
+        composeRule.onNodeWithTag("khata_detail_raw_bills_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("khata_raw_bills_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("khata_customer_raw_bill_gallery_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("khata_customer_raw_bill_camera_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("khata_raw_bills_close").performClick()
+        composeRule.waitForIdle()
+
+        // Opening Credit Given entry dialog shows raw bill photo upload controls
+        composeRule.onNodeWithText("- CREDIT GIVEN").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("khata_bill_photo_gallery_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("khata_bill_photo_camera_button").assertIsDisplayed()
     }
 }

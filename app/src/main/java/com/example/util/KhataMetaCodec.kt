@@ -18,13 +18,21 @@ object KhataMath {
     fun formatAmount(value: Double): String = String.format(Locale.US, "%.2f", abs(roundPaise(value)))
 }
 
+data class KhataBillPhoto(
+    val id: String = "",
+    val url: String = "",
+    val note: String = "",
+    val uploadedAt: String = ""
+)
+
 data class KhataAccountMeta(
     val cleanNotes: String = "",
     val gstin: String = "",
     val creditDays: Int = 0,
     val siteOrTag: String = "",
     val archived: Boolean = false,
-    val photoUrl: String = ""
+    val photoUrl: String = "",
+    val billPhotos: List<KhataBillPhoto> = emptyList()
 )
 
 data class KhataEntryMeta(
@@ -35,7 +43,8 @@ data class KhataEntryMeta(
     val siteName: String = "",
     val recordedBy: String = "",
     val isOpeningBalance: Boolean = false,
-    val syncedCashflowId: String = ""
+    val syncedCashflowId: String = "",
+    val billPhotoUrl: String = ""
 )
 
 object KhataMetaCodec {
@@ -50,13 +59,32 @@ object KhataMetaCodec {
         val jsonPart = raw.substring(idx + ACCOUNT_MARKER.length).trim()
         return try {
             val obj = JSONObject(jsonPart)
+            val parsedBills = mutableListOf<KhataBillPhoto>()
+            val billArr = obj.optJSONArray("billPhotos")
+            if (billArr != null) {
+                for (i in 0 until billArr.length()) {
+                    val item = billArr.optJSONObject(i) ?: continue
+                    val u = item.optString("url", "").trim()
+                    if (u.isNotBlank()) {
+                        parsedBills.add(
+                            KhataBillPhoto(
+                                id = item.optString("id", "").trim(),
+                                url = u,
+                                note = item.optString("note", "").trim(),
+                                uploadedAt = item.optString("at", "").trim()
+                            )
+                        )
+                    }
+                }
+            }
             KhataAccountMeta(
                 cleanNotes = humanNotes,
                 gstin = obj.optString("gstin", "").trim(),
                 creditDays = obj.optInt("creditDays", 0).coerceIn(0, 3650),
                 siteOrTag = obj.optString("siteOrTag", "").trim(),
                 archived = obj.optBoolean("archived", false),
-                photoUrl = obj.optString("photoUrl", "").trim()
+                photoUrl = obj.optString("photoUrl", "").trim(),
+                billPhotos = parsedBills
             )
         } catch (_: Exception) {
             KhataAccountMeta(cleanNotes = raw.trim())
@@ -65,11 +93,13 @@ object KhataMetaCodec {
 
     fun encodeAccountMeta(meta: KhataAccountMeta): String {
         val clean = meta.cleanNotes.replace(ACCOUNT_MARKER, " ").trim()
+        val cleanBillPhotos = meta.billPhotos.filter { it.url.isNotBlank() }
         val hasStructured = meta.gstin.isNotBlank() ||
             meta.creditDays > 0 ||
             meta.siteOrTag.isNotBlank() ||
             meta.archived ||
-            meta.photoUrl.isNotBlank()
+            meta.photoUrl.isNotBlank() ||
+            cleanBillPhotos.isNotEmpty()
         if (!hasStructured) return clean
         val obj = JSONObject().apply {
             if (meta.gstin.isNotBlank()) put("gstin", meta.gstin.trim().uppercase(Locale.US))
@@ -77,6 +107,20 @@ object KhataMetaCodec {
             if (meta.siteOrTag.isNotBlank()) put("siteOrTag", meta.siteOrTag.trim())
             if (meta.archived) put("archived", true)
             if (meta.photoUrl.isNotBlank()) put("photoUrl", meta.photoUrl.trim())
+            if (cleanBillPhotos.isNotEmpty()) {
+                val billArr = org.json.JSONArray()
+                cleanBillPhotos.forEach { bp ->
+                    billArr.put(
+                        JSONObject().apply {
+                            put("id", bp.id.ifBlank { java.util.UUID.randomUUID().toString() })
+                            put("url", bp.url.trim())
+                            if (bp.note.isNotBlank()) put("note", bp.note.trim())
+                            if (bp.uploadedAt.isNotBlank()) put("at", bp.uploadedAt.trim())
+                        }
+                    )
+                }
+                put("billPhotos", billArr)
+            }
         }
         return if (clean.isBlank()) "$ACCOUNT_MARKER${obj}" else "$clean $ACCOUNT_MARKER${obj}"
     }
@@ -99,7 +143,8 @@ object KhataMetaCodec {
                 siteName = obj.optString("site", "").trim(),
                 recordedBy = obj.optString("by", "").trim(),
                 isOpeningBalance = obj.optBoolean("open", false),
-                syncedCashflowId = obj.optString("cf", "").trim()
+                syncedCashflowId = obj.optString("cf", "").trim(),
+                billPhotoUrl = obj.optString("billPhoto", "").trim()
             )
         } catch (_: Exception) {
             KhataEntryMeta(cleanDescription = raw.trim())
@@ -114,7 +159,8 @@ object KhataMetaCodec {
             meta.siteName.isNotBlank() ||
             meta.recordedBy.isNotBlank() ||
             meta.isOpeningBalance ||
-            meta.syncedCashflowId.isNotBlank()
+            meta.syncedCashflowId.isNotBlank() ||
+            meta.billPhotoUrl.isNotBlank()
         if (!hasStructured) return clean
         val obj = JSONObject().apply {
             if (meta.paymentMode.isNotBlank()) put("mode", meta.paymentMode.trim())
@@ -127,6 +173,7 @@ object KhataMetaCodec {
             if (meta.recordedBy.isNotBlank()) put("by", meta.recordedBy.trim())
             if (meta.isOpeningBalance) put("open", true)
             if (meta.syncedCashflowId.isNotBlank()) put("cf", meta.syncedCashflowId.trim())
+            if (meta.billPhotoUrl.isNotBlank()) put("billPhoto", meta.billPhotoUrl.trim())
         }
         return if (obj.length() == 0) clean
         else if (clean.isBlank()) "$ENTRY_MARKER${obj}"

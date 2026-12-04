@@ -49,6 +49,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.LedgerAccount
 import com.example.data.model.LedgerEntry
 import com.example.ui.components.KhataAccountPhotoPickerCard
+import com.example.ui.components.RawBillPhotoPickerCard
 import com.example.ui.theme.LocalExtendedColors
 import com.example.util.DateTimeHelper
 import com.example.util.KhataAccountMeta
@@ -457,7 +458,8 @@ fun EditAccountDialog(
                             creditDays = parsedDays,
                             siteOrTag = siteOrTag.trim(),
                             archived = archived,
-                            photoUrl = photoUrl.trim()
+                            photoUrl = photoUrl.trim(),
+                            billPhotos = existingMeta.billPhotos
                         )
                     )
                     onSave(
@@ -488,6 +490,8 @@ fun EditAccountDialog(
 fun AddLedgerEntryDialog(
     account: LedgerAccount,
     initialType: String,
+    onUploadPhoto: suspend (ByteArray) -> Result<String> = { Result.failure(IllegalStateException("Upload unavailable")) },
+    onPhotoMessage: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (
         type: String,
@@ -499,7 +503,8 @@ fun AddLedgerEntryDialog(
         paymentRef: String,
         dueDate: String,
         siteName: String,
-        alsoRecordCashflow: Boolean
+        alsoRecordCashflow: Boolean,
+        billPhotoUrl: String
     ) -> Unit
 ) {
     val ext = LocalExtendedColors.current
@@ -527,6 +532,7 @@ fun AddLedgerEntryDialog(
     }
     var dueDate by remember { mutableStateOf(defaultDue) }
     var alsoRecordCashflow by remember { mutableStateOf(false) }
+    var billPhotoUrl by remember { mutableStateOf("") }
 
     val isCreditAction = KhataBalanceHelper.isCreditEntryType(account.type, type)
     val enteredAmt = amountText.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
@@ -708,6 +714,12 @@ fun AddLedgerEntryDialog(
                         )
                     }
                 }
+                RawBillPhotoPickerCard(
+                    billPhotoUrl = billPhotoUrl,
+                    onBillPhotoChanged = { billPhotoUrl = it },
+                    onUploadPhoto = onUploadPhoto,
+                    onMessage = onPhotoMessage
+                )
             }
         },
         confirmButton = {
@@ -724,7 +736,8 @@ fun AddLedgerEntryDialog(
                         paymentRef.trim(),
                         dueDate.trim(),
                         siteName.trim(),
-                        alsoRecordCashflow
+                        alsoRecordCashflow,
+                        billPhotoUrl.trim()
                     )
                 },
                 enabled = enteredAmt > 0.0,
@@ -747,6 +760,8 @@ fun AddLedgerEntryDialog(
 fun EditLedgerEntryDialog(
     entry: LedgerEntry,
     account: LedgerAccount,
+    onUploadPhoto: suspend (ByteArray) -> Result<String> = { Result.failure(IllegalStateException("Upload unavailable")) },
+    onPhotoMessage: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (LedgerEntry) -> Unit
 ) {
@@ -762,6 +777,7 @@ fun EditLedgerEntryDialog(
     var paymentRef by remember { mutableStateOf(existingMeta.paymentRef) }
     var dueDate by remember { mutableStateOf(existingMeta.dueDate) }
     var siteName by remember { mutableStateOf(existingMeta.siteName) }
+    var billPhotoUrl by remember { mutableStateOf(existingMeta.billPhotoUrl) }
 
     val validAmt = amountText.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
 
@@ -868,6 +884,13 @@ fun EditLedgerEntryDialog(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
+
+                RawBillPhotoPickerCard(
+                    billPhotoUrl = billPhotoUrl,
+                    onBillPhotoChanged = { billPhotoUrl = it },
+                    onUploadPhoto = onUploadPhoto,
+                    onMessage = onPhotoMessage
+                )
             }
         },
         confirmButton = {
@@ -880,7 +903,8 @@ fun EditLedgerEntryDialog(
                             paymentMode = paymentMode.trim(),
                             paymentRef = paymentRef.trim(),
                             dueDate = dueDate.trim(),
-                            siteName = siteName.trim()
+                            siteName = siteName.trim(),
+                            billPhotoUrl = billPhotoUrl.trim()
                         )
                     )
                     onSave(

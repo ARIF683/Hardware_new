@@ -2216,7 +2216,8 @@ class StockRepository(
         dueDate: String = "",
         siteName: String = "",
         alsoRecordCashflow: Boolean = false,
-        isOpeningBalance: Boolean = false
+        isOpeningBalance: Boolean = false,
+        billPhotoUrl: String = ""
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val roundedAmount = KhataMath.roundPaise(amount)
@@ -2235,6 +2236,7 @@ class StockRepository(
             val resolvedDue = dueDate.trim().ifBlank { existingMeta.dueDate }
             val resolvedSite = siteName.trim().ifBlank { existingMeta.siteName }
             val resolvedBy = existingMeta.recordedBy.ifBlank { actorEmail }
+            val resolvedBillPhoto = billPhotoUrl.trim().ifBlank { existingMeta.billPhotoUrl }
 
             var linkedCashflowId = existingMeta.syncedCashflowId
             if (alsoRecordCashflow && linkedCashflowId.isBlank()) {
@@ -2269,7 +2271,8 @@ class StockRepository(
                     siteName = resolvedSite,
                     recordedBy = resolvedBy,
                     isOpeningBalance = isOpeningBalance || existingMeta.isOpeningBalance,
-                    syncedCashflowId = linkedCashflowId
+                    syncedCashflowId = linkedCashflowId,
+                    billPhotoUrl = resolvedBillPhoto
                 )
             )
 

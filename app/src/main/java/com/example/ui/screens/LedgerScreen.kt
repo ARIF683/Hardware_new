@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,11 +44,13 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,6 +81,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -85,15 +89,21 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.data.model.LedgerAccount
 import com.example.data.model.LedgerEntry
 import com.example.ui.StockViewModel
+import com.example.ui.components.CustomerRawBillsDialog
+import com.example.ui.components.FullRawBillPhotoDialog
+import com.example.ui.components.KhataDisplayBillPhoto
 import com.example.ui.components.KhataPartyAvatar
 import com.example.ui.components.KhataPhotoViewerDialog
 import com.example.ui.theme.LocalExtendedColors
 import com.example.util.DateTimeHelper
+import com.example.util.ImageModelHelper
 import com.example.util.InvoicePrintManager
 import com.example.util.KhataBalanceHelper
+import com.example.util.KhataBillPhoto
 import com.example.util.KhataMath
 import com.example.util.KhataMetaCodec
 import com.example.util.XlsExporter
@@ -102,6 +112,7 @@ import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
 
 @Composable
@@ -685,8 +696,10 @@ fun LedgerScreen(viewModel: StockViewModel) {
         AddLedgerEntryDialog(
             account = target,
             initialType = quickEntryType,
+            onUploadPhoto = { bytes -> viewModel.uploadItemImage(bytes) },
+            onPhotoMessage = { msg -> viewModel.showToast(msg) },
             onDismiss = { quickEntryAccount = null },
-            onSave = { type, amount, date, desc, ref, paymentMode, paymentRef, dueDate, siteName, alsoRecordCashflow ->
+            onSave = { type, amount, date, desc, ref, paymentMode, paymentRef, dueDate, siteName, alsoRecordCashflow, billPhotoUrl ->
                 haptics.confirm()
                 viewModel.addLedgerEntry(
                     accountId = target.id,
@@ -699,7 +712,8 @@ fun LedgerScreen(viewModel: StockViewModel) {
                     paymentRef = paymentRef,
                     dueDate = dueDate,
                     siteName = siteName,
-                    alsoRecordCashflow = alsoRecordCashflow
+                    alsoRecordCashflow = alsoRecordCashflow,
+                    billPhotoUrl = billPhotoUrl
                 )
                 quickEntryAccount = null
             }
@@ -970,11 +984,13 @@ fun LedgerAccountDetailScreen(
     var showDeleteAccountConfirm by remember { mutableStateOf(false) }
     var showEditAccountDialog by remember { mutableStateOf(false) }
     var showPhotoViewer by remember { mutableStateOf(false) }
+    var showRawBillsDialog by remember { mutableStateOf(false) }
+    var selectedEntryBillPreview by remember { mutableStateOf<KhataDisplayBillPhoto?>(null) }
     var showExportMenu by remember { mutableStateOf(false) }
 
     var entrySearch by remember { mutableStateOf("") }
     var periodFilter by remember { mutableStateOf("ALL") } // ALL, THIS_MONTH, LAST_30
-    var entryTypeFilter by remember { mutableStateOf("ALL") } // ALL, GAVE, GOT, OVERDUE
+    var entryTypeFilter by remember { mutableStateOf("ALL") } // ALL, GAVE, GOT, OVERDUE, WITH_BILL
 
     val isSupplier = account.type.equals("SUPPLIER", ignoreCase = true)
     val accMeta = remember(account.notes) { KhataMetaCodec.parseAccountMeta(account.notes) }
@@ -997,6 +1013,24 @@ fun LedgerAccountDetailScreen(
         }
     }
 
+    val entryBillPhotos = remember(entries) {
+        entries.mapNotNull { entry ->
+            val meta = KhataMetaCodec.parseEntryMeta(entry.description)
+            if (meta.billPhotoUrl.isBlank()) null
+            else KhataDisplayBillPhoto(
+                id = entry.id,
+                url = meta.billPhotoUrl,
+                title = buildString {
+                    if (entry.billRef.isNotBlank()) append("Bill #${entry.billRef}")
+                    else append(meta.cleanDescription.ifBlank { "Transaction Bill" })
+                },
+                subtitle = "${entry.date} · ₹${KhataMath.formatAmount(entry.amount)}",
+                isStandalone = false
+            )
+        }
+    }
+    val totalRawBillsCount = accMeta.billPhotos.size + entryBillPhotos.size
+
     val filteredEntries = remember(entries, fromDateIso, entryTypeFilter, entrySearch, account, todayIso) {
         entries.filter { e ->
             val iso = DateTimeHelper.normalizeDateToIso(e.date, e.date)
@@ -1006,6 +1040,7 @@ fun LedgerAccountDetailScreen(
                 "GAVE" -> e.type.equals("GAVE", ignoreCase = true)
                 "GOT" -> e.type.equals("GOT", ignoreCase = true)
                 "OVERDUE" -> KhataBalanceHelper.isEntryOverdue(account, e, todayIso)
+                "WITH_BILL" -> meta.billPhotoUrl.isNotBlank()
                 else -> true
             }
             val matchQuery = entrySearch.isBlank() ||
@@ -1055,6 +1090,46 @@ fun LedgerAccountDetailScreen(
             onUploadPhoto = { bytes -> viewModel.uploadItemImage(bytes) },
             onMessage = { msg -> viewModel.showToast(msg) },
             onDismiss = { showPhotoViewer = false }
+        )
+    }
+
+    if (showRawBillsDialog) {
+        CustomerRawBillsDialog(
+            partyName = account.name,
+            standaloneBills = accMeta.billPhotos,
+            entryBills = entryBillPhotos,
+            onAddStandaloneBill = { url, note ->
+                val newBill = KhataBillPhoto(
+                    id = UUID.randomUUID().toString(),
+                    url = url.trim(),
+                    note = note.trim(),
+                    uploadedAt = todayIso
+                )
+                val encodedNotes = KhataMetaCodec.encodeAccountMeta(
+                    accMeta.copy(billPhotos = accMeta.billPhotos + newBill)
+                )
+                haptics.confirm()
+                viewModel.saveLedgerAccount(account.copy(notes = encodedNotes))
+            },
+            onDeleteStandaloneBill = { billId ->
+                val encodedNotes = KhataMetaCodec.encodeAccountMeta(
+                    accMeta.copy(billPhotos = accMeta.billPhotos.filterNot { it.id == billId })
+                )
+                haptics.reject()
+                viewModel.saveLedgerAccount(account.copy(notes = encodedNotes))
+            },
+            onUploadPhoto = { bytes -> viewModel.uploadItemImage(bytes) },
+            onMessage = { msg -> viewModel.showToast(msg) },
+            onDismiss = { showRawBillsDialog = false }
+        )
+    }
+
+    selectedEntryBillPreview?.let { preview ->
+        FullRawBillPhotoDialog(
+            photoUrl = preview.url,
+            title = preview.title,
+            subtitle = preview.subtitle,
+            onDismiss = { selectedEntryBillPreview = null }
         )
     }
 
@@ -1113,6 +1188,8 @@ fun LedgerAccountDetailScreen(
         EditLedgerEntryDialog(
             entry = targetEntry,
             account = account,
+            onUploadPhoto = { bytes -> viewModel.uploadItemImage(bytes) },
+            onPhotoMessage = { msg -> viewModel.showToast(msg) },
             onDismiss = { entryToEdit = null },
             onSave = { updated ->
                 haptics.confirm()
@@ -1345,6 +1422,35 @@ fun LedgerAccountDetailScreen(
                         )
                     }
 
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { showRawBillsDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 42.dp)
+                            .testTag("khata_detail_raw_bills_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (totalRawBillsCount > 0) {
+                                "Raw Bill Photos ($totalRawBillsCount) · Upload / View Uncropped"
+                            } else {
+                                "Upload Raw Bill Photo (Uncropped)"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     if (accMeta.cleanNotes.isNotBlank() || accMeta.creditDays > 0) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Surface(
@@ -1403,7 +1509,13 @@ fun LedgerAccountDetailScreen(
                         label = { Text(label, fontSize = 11.sp) }
                     )
                 }
-                listOf("ALL" to "All Types", "GAVE" to "Gave", "GOT" to "Got", "OVERDUE" to "Overdue").forEach { (k, label) ->
+                listOf(
+                    "ALL" to "All Types",
+                    "GAVE" to "Gave",
+                    "GOT" to "Got",
+                    "OVERDUE" to "Overdue",
+                    "WITH_BILL" to "With Bill (${entryBillPhotos.size})"
+                ).forEach { (k, label) ->
                     FilterChip(
                         selected = entryTypeFilter == k,
                         onClick = { entryTypeFilter = k },
@@ -1443,121 +1555,195 @@ fun LedgerAccountDetailScreen(
                             border = BorderStroke(1.dp, if (overdue) ext.danger.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline),
                             modifier = Modifier.fillMaxWidth().testTag("khata_entry_card_${entry.id}")
                         ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp).fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Surface(
-                                            color = entryColor.copy(alpha = 0.15f),
-                                            shape = RoundedCornerShape(4.dp)
-                                        ) {
-                                            val badgeLabel = when {
-                                                isSupplier && isGave -> "Paid (-)"
-                                                isSupplier && !isGave -> "Bill (+)"
-                                                !isSupplier && isGave -> "Gave (-)"
-                                                else -> "Got (+)"
-                                            }
-                                            Text(
-                                                text = badgeLabel,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 11.sp,
-                                                color = entryColor,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        if (meta.paymentMode.isNotBlank()) {
+                            Column(modifier = Modifier.padding(12.dp).fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Surface(
-                                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                                color = entryColor.copy(alpha = 0.15f),
                                                 shape = RoundedCornerShape(4.dp)
                                             ) {
+                                                val badgeLabel = when {
+                                                    isSupplier && isGave -> "Paid (-)"
+                                                    isSupplier && !isGave -> "Bill (+)"
+                                                    !isSupplier && isGave -> "Gave (-)"
+                                                    else -> "Got (+)"
+                                                }
                                                 Text(
-                                                    text = meta.paymentMode,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    text = badgeLabel,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.sp,
+                                                    color = entryColor,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                 )
                                             }
-                                        }
-                                        if (overdue) {
-                                            Surface(color = ext.danger.copy(alpha = 0.16f), shape = RoundedCornerShape(4.dp)) {
-                                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)) {
-                                                    Icon(Icons.Default.Warning, contentDescription = null, tint = ext.danger, modifier = Modifier.size(10.dp))
-                                                    Spacer(modifier = Modifier.width(3.dp))
-                                                    Text("OVERDUE", fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = ext.danger)
+                                            if (meta.paymentMode.isNotBlank()) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                                    shape = RoundedCornerShape(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = meta.paymentMode,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (overdue) {
+                                                Surface(color = ext.danger.copy(alpha = 0.16f), shape = RoundedCornerShape(4.dp)) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)) {
+                                                        Icon(Icons.Default.Warning, contentDescription = null, tint = ext.danger, modifier = Modifier.size(10.dp))
+                                                        Spacer(modifier = Modifier.width(3.dp))
+                                                        Text("OVERDUE", fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = ext.danger)
+                                                    }
                                                 }
                                             }
                                         }
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(entry.date, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        if (meta.cleanDescription.isNotBlank()) {
+                                            Text(meta.cleanDescription, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                        }
+                                        val subTags = buildList {
+                                            if (entry.billRef.isNotBlank()) add("Bill #${entry.billRef}")
+                                            if (meta.paymentRef.isNotBlank()) add("Ref: ${meta.paymentRef}")
+                                            if (meta.siteName.isNotBlank()) add("Site: ${meta.siteName}")
+                                            if (meta.dueDate.isNotBlank()) add("Due: ${meta.dueDate}")
+                                            if (meta.recordedBy.isNotBlank()) add("By: ${meta.recordedBy.substringBefore("@")}")
+                                        }.joinToString(" · ")
+                                        if (subTags.isNotBlank()) {
+                                            Text(subTags, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
+                                        }
                                     }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(entry.date, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    if (meta.cleanDescription.isNotBlank()) {
-                                        Text(meta.cleanDescription, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                                    }
-                                    val subTags = buildList {
-                                        if (entry.billRef.isNotBlank()) add("Bill #${entry.billRef}")
-                                        if (meta.paymentRef.isNotBlank()) add("Ref: ${meta.paymentRef}")
-                                        if (meta.siteName.isNotBlank()) add("Site: ${meta.siteName}")
-                                        if (meta.dueDate.isNotBlank()) add("Due: ${meta.dueDate}")
-                                        if (meta.recordedBy.isNotBlank()) add("By: ${meta.recordedBy.substringBefore("@")}")
-                                    }.joinToString(" · ")
-                                    if (subTags.isNotBlank()) {
-                                        Text(subTags, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
+
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = "${if (isGave) "-" else "+"}₹${KhataMath.formatAmount(entry.amount)}",
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 15.sp,
+                                                color = entryColor
+                                            )
+                                            val balLabel = if (entry.balanceAfter < -0.005) {
+                                                "Adv: ₹${KhataMath.formatAmount(entry.balanceAfter)}"
+                                            } else {
+                                                "Bal: ₹${KhataMath.formatAmount(entry.balanceAfter)}"
+                                            }
+                                            Text(
+                                                text = balLabel,
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        var showEntryMenu by remember { mutableStateOf(false) }
+                                        Box {
+                                            IconButton(
+                                                onClick = { showEntryMenu = true },
+                                                modifier = Modifier.size(34.dp)
+                                            ) {
+                                                Icon(Icons.Default.MoreVert, contentDescription = "Entry Options", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                            }
+                                            DropdownMenu(
+                                                expanded = showEntryMenu,
+                                                onDismissRequest = { showEntryMenu = false }
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Edit Entry") },
+                                                    onClick = {
+                                                        showEntryMenu = false
+                                                        entryToEdit = entry
+                                                    },
+                                                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Delete Entry") },
+                                                    onClick = {
+                                                        showEntryMenu = false
+                                                        entryToDelete = entry
+                                                    },
+                                                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            text = "${if (isGave) "-" else "+"}₹${KhataMath.formatAmount(entry.amount)}",
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 15.sp,
-                                            color = entryColor
-                                        )
-                                        val balLabel = if (entry.balanceAfter < -0.005) {
-                                            "Adv: ₹${KhataMath.formatAmount(entry.balanceAfter)}"
-                                        } else {
-                                            "Bal: ₹${KhataMath.formatAmount(entry.balanceAfter)}"
-                                        }
-                                        Text(
-                                            text = balLabel,
-                                            fontSize = 10.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    var showEntryMenu by remember { mutableStateOf(false) }
-                                    Box {
-                                        IconButton(
-                                            onClick = { showEntryMenu = true },
-                                            modifier = Modifier.size(34.dp)
-                                        ) {
-                                            Icon(Icons.Default.MoreVert, contentDescription = "Entry Options", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                                        }
-                                        DropdownMenu(
-                                            expanded = showEntryMenu,
-                                            onDismissRequest = { showEntryMenu = false }
-                                        ) {
-                                            DropdownMenuItem(
-                                                text = { Text("Edit Entry") },
-                                                onClick = {
-                                                    showEntryMenu = false
-                                                    entryToEdit = entry
-                                                },
-                                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Delete Entry") },
-                                                onClick = {
-                                                    showEntryMenu = false
-                                                    entryToDelete = entry
-                                                },
-                                                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) }
-                                            )
+                                if (meta.billPhotoUrl.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    val billModel = ImageModelHelper.rememberImageModel(meta.billPhotoUrl)
+                                    val billTitle = if (entry.billRef.isNotBlank()) "Bill #${entry.billRef}" else meta.cleanDescription.ifBlank { "Raw Bill Photo" }
+                                    val billSub = "${entry.date} · ₹${KhataMath.formatAmount(entry.amount)}"
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                selectedEntryBillPreview = KhataDisplayBillPhoto(
+                                                    id = entry.id,
+                                                    url = meta.billPhotoUrl,
+                                                    title = billTitle,
+                                                    subtitle = billSub,
+                                                    isStandalone = false
+                                                )
+                                            }
+                                            .testTag("khata_entry_bill_thumbnail_${entry.id}")
+                                    ) {
+                                        Column(modifier = Modifier.padding(6.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 110.dp, max = 210.dp)
+                                                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                AsyncImage(
+                                                    model = billModel,
+                                                    contentDescription = "$billTitle uncropped photo",
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 110.dp, max = 210.dp)
+                                                        .padding(2.dp)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Raw Bill Photo (Uncropped)",
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.ZoomIn,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(3.dp))
+                                                    Text(
+                                                        text = "Tap to view",
+                                                        fontSize = 10.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1614,8 +1800,10 @@ fun LedgerAccountDetailScreen(
         AddLedgerEntryDialog(
             account = account,
             initialType = entryType,
+            onUploadPhoto = { bytes -> viewModel.uploadItemImage(bytes) },
+            onPhotoMessage = { msg -> viewModel.showToast(msg) },
             onDismiss = { showEntryDialog = false },
-            onSave = { type, amount, date, desc, ref, paymentMode, paymentRef, dueDate, siteName, alsoRecordCashflow ->
+            onSave = { type, amount, date, desc, ref, paymentMode, paymentRef, dueDate, siteName, alsoRecordCashflow, billPhotoUrl ->
                 haptics.confirm()
                 viewModel.addLedgerEntry(
                     accountId = account.id,
@@ -1628,7 +1816,8 @@ fun LedgerAccountDetailScreen(
                     paymentRef = paymentRef,
                     dueDate = dueDate,
                     siteName = siteName,
-                    alsoRecordCashflow = alsoRecordCashflow
+                    alsoRecordCashflow = alsoRecordCashflow,
+                    billPhotoUrl = billPhotoUrl
                 )
                 showEntryDialog = false
             }

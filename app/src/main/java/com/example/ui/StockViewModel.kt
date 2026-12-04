@@ -1438,7 +1438,8 @@ class StockViewModel(application: Application) : AndroidViewModel(application) {
         paymentRef: String = "",
         dueDate: String = "",
         siteName: String = "",
-        alsoRecordCashflow: Boolean = false
+        alsoRecordCashflow: Boolean = false,
+        billPhotoUrl: String = ""
     ) {
         viewModelScope.launch {
             val res = repository.addLedgerEntry(
@@ -1452,7 +1453,8 @@ class StockViewModel(application: Application) : AndroidViewModel(application) {
                 paymentRef = paymentRef,
                 dueDate = dueDate,
                 siteName = siteName,
-                alsoRecordCashflow = alsoRecordCashflow
+                alsoRecordCashflow = alsoRecordCashflow,
+                billPhotoUrl = billPhotoUrl
             )
             if (res.isSuccess) {
                 showToast("Ledger entry added ✓")
