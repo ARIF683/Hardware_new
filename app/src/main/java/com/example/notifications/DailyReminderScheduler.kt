@@ -330,7 +330,7 @@ object DailyReminderScheduler {
             .replace(Regex("""\s+"""), " ")
             .trim()
 
-        val defaultTitle = if (normalizedType == "SALE") "Counter Sale" else "General Expense"
+        val defaultTitle = if (normalizedType == "SALE") "Counter Sale" else "Product Purchase (No GST)"
         val resolvedTitle = strippedNote.ifBlank { defaultTitle }.take(80)
         val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMillis))
         val createdAtStr = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {

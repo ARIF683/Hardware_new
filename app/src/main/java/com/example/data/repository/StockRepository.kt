@@ -2418,6 +2418,48 @@ class StockRepository(
         }
     }
 
+    suspend fun recategorizeExpenseCategory(
+        fromCategory: String,
+        toCategory: String,
+        monthPrefix: String? = null
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            val cleanFrom = fromCategory.trim()
+            val cleanTo = toCategory.trim()
+            if (cleanFrom.isBlank() || cleanTo.isBlank() || cleanFrom.equals(cleanTo, ignoreCase = true)) {
+                return@withContext Result.success(0)
+            }
+            val matches = database.dailyCashflowDao().getAllCashflowList().filter { rec ->
+                rec.type.equals("EXPENSE", ignoreCase = true) &&
+                    rec.category.trim().equals(cleanFrom, ignoreCase = true) &&
+                    (monthPrefix.isNullOrBlank() || rec.date.startsWith(monthPrefix))
+            }
+            if (matches.isEmpty()) {
+                return@withContext Result.success(0)
+            }
+            val updated = matches.map { rec ->
+                val updatedTitle = if (rec.title.isBlank() || rec.title.trim().equals(cleanFrom, ignoreCase = true)) {
+                    cleanTo
+                } else {
+                    rec.title
+                }
+                rec.copy(category = cleanTo, title = updatedTitle)
+            }
+            database.dailyCashflowDao().insertAll(updated)
+            enqueueOp("upsertCashflow", cashflowListAdapter.toJson(updated))
+            try {
+                supabaseClient.upsertCashflow(updated)
+            } catch (e: Exception) {
+                Log.w(tag, "Direct recategorize cashflow failed, queued for background sync", e)
+            }
+            flushQueue()
+            Result.success(updated.size)
+        } catch (e: Exception) {
+            Log.e(tag, "Failed to recategorize expense records", e)
+            Result.failure(e)
+        }
+    }
+
     private suspend fun recalculateAccountBalanceInternal(accountId: String) {
         val account = database.ledgerDao().getAccountById(accountId) ?: return
         val entries = database.ledgerDao().getEntriesForAccountOnce(accountId)

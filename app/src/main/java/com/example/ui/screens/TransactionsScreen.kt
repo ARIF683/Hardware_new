@@ -131,6 +131,8 @@ fun TransactionsScreen(
     var recordToDelete by remember { mutableStateOf<DailyCashflowRecord?>(null) }
     var showCategoryBreakdownDialog by remember { mutableStateOf(false) }
     var showExportXlsDialog by remember { mutableStateOf(false) }
+    var showFixShopRentConfirmDialog by remember { mutableStateOf(false) }
+    var dismissShopRentFixBanner by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     val calendar = remember { Calendar.getInstance() }
@@ -228,6 +230,12 @@ fun TransactionsScreen(
 
     val monthCategories = remember(monthlyRecords) {
         listOf("All") + monthlyRecords.map { it.category.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+    }
+    val shopRentExpensesInMonth = remember(monthlyRecords) {
+        monthlyRecords.count {
+            it.type.equals("EXPENSE", ignoreCase = true) &&
+                it.category.trim().equals("Shop Rent", ignoreCase = true)
+        }
     }
 
     val carouselState = rememberLazyListState()
@@ -405,7 +413,8 @@ fun TransactionsScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 16.dp)
+                    .testTag("transactions_cashflow_list"),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(top = 4.dp)
             ) {
@@ -1112,6 +1121,61 @@ fun TransactionsScreen(
                     }
                 }
 
+                // Contextual quick-fix banner when multiple past expenses in this month were saved as "Shop Rent"
+                if (shopRentExpensesInMonth >= 2 && !dismissShopRentFixBanner && filterType != "SALE") {
+                    item(key = "shop_rent_fix_banner") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ext.warning.copy(alpha = if (ext.isDark) 0.14f else 0.09f),
+                            border = BorderStroke(1.dp, ext.warning.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("shop_rent_fix_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "$shopRentExpensesInMonth expenses saved under Shop Rent",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Move them to Product Purchase (No GST)?",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { showFixShopRentConfirmDialog = true },
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .testTag("shop_rent_fix_all_button")
+                                ) {
+                                    Text("Fix All", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                                IconButton(
+                                    onClick = { dismissShopRentFixBanner = true },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Clear,
+                                        contentDescription = "Dismiss",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Grouped Daily Entries
                 if (groupedCashflow.isEmpty()) {
                     item {
@@ -1142,6 +1206,7 @@ fun TransactionsScreen(
                                     OutlinedButton(
                                         onClick = {
                                             addDialogInitialType = "SALE"
+                                            recordToEdit = null
                                             showAddDialog = true
                                         },
                                         modifier = Modifier.heightIn(min = 44.dp),
@@ -1152,6 +1217,7 @@ fun TransactionsScreen(
                                     OutlinedButton(
                                         onClick = {
                                             addDialogInitialType = "EXPENSE"
+                                            recordToEdit = null
                                             showAddDialog = true
                                         },
                                         modifier = Modifier.heightIn(min = 44.dp),
@@ -1336,6 +1402,45 @@ fun TransactionsScreen(
             monthName = monthDisplayName,
             records = monthlyRecords,
             onDismiss = { showCategoryBreakdownDialog = false }
+        )
+    }
+
+    if (showFixShopRentConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showFixShopRentConfirmDialog = false },
+            title = { Text("Move Shop Rent Expenses?") },
+            text = {
+                Text(
+                    "All $monthDisplayName expenses currently saved under \"Shop Rent\" will be moved to \"Product Purchase (No GST)\". Any custom item titles will be kept."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        viewModel.recategorizeExpenseCategory(
+                            fromCategory = "Shop Rent",
+                            toCategory = "Product Purchase (No GST)",
+                            monthPrefix = selectedMonthKey
+                        )
+                        if (selectedCategoryFilter.equals("Shop Rent", ignoreCase = true)) {
+                            selectedCategoryFilter = "All"
+                        }
+                        showFixShopRentConfirmDialog = false
+                    },
+                    modifier = Modifier.heightIn(min = 44.dp)
+                ) {
+                    Text("Move All")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { showFixShopRentConfirmDialog = false },
+                    modifier = Modifier.heightIn(min = 44.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 
@@ -1567,6 +1672,8 @@ fun CashflowRowCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onEdit() }
             .testTag("cashflow_row_${record.id}")
     ) {
         Row(

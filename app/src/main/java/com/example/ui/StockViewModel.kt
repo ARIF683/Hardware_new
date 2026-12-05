@@ -1498,7 +1498,11 @@ class StockViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val cleanTitle = title.trim()
-            val cleanCategory = category.trim().ifBlank { cleanTitle.ifBlank { if (type.uppercase() == "SALE") "Counter Sale" else "General Expense" } }
+            val cleanCategory = category.trim().ifBlank {
+                cleanTitle.ifBlank {
+                    if (type.uppercase() == "SALE") "Counter Sale" else "Product Purchase (No GST)"
+                }
+            }
             val cleanDate = DateTimeHelper.normalizeDateToIso(date)
 
             val record = DailyCashflowRecord(
@@ -1540,6 +1544,24 @@ class StockViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Transaction deleted")
             } else {
                 showToast("Error deleting: ${res.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    fun recategorizeExpenseCategory(
+        fromCategory: String,
+        toCategory: String,
+        monthPrefix: String? = null
+    ) {
+        viewModelScope.launch {
+            val res = repository.recategorizeExpenseCategory(fromCategory, toCategory, monthPrefix)
+            if (res.isSuccess) {
+                val count = res.getOrDefault(0)
+                if (count > 0) {
+                    showToast("Moved $count expense${if (count == 1) "" else "s"} to $toCategory ✓")
+                }
+            } else {
+                showToast("Error updating categories: ${res.exceptionOrNull()?.message}")
             }
         }
     }

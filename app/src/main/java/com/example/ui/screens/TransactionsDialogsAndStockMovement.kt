@@ -903,19 +903,58 @@ fun AddEditCashflowDialog(
         mutableStateOf(if (recordToEdit?.type == "EXPENSE") recordToEdit.title else "")
     }
 
-    var saleCategory by remember {
-        mutableStateOf(if (recordToEdit?.type == "SALE") recordToEdit.category else "Counter Sale")
+    var saleCategory by remember(recordToEdit?.id) {
+        mutableStateOf(
+            if (recordToEdit?.type == "SALE" && recordToEdit.category.isNotBlank()) {
+                recordToEdit.category
+            } else {
+                "Counter Sale"
+            }
+        )
     }
-    var expenseCategory by remember {
-        mutableStateOf(if (recordToEdit?.type == "EXPENSE") recordToEdit.category else "Shop Rent")
+    var expenseCategory by remember(recordToEdit?.id) {
+        mutableStateOf(
+            if (recordToEdit?.type == "EXPENSE" && recordToEdit.category.isNotBlank()) {
+                recordToEdit.category
+            } else {
+                "Product Purchase (No GST)"
+            }
+        )
     }
 
-    var paymentMode by remember { mutableStateOf(recordToEdit?.paymentMode ?: "Cash") }
-    var date by remember { mutableStateOf(recordToEdit?.date ?: todayDate) }
-    var note by remember { mutableStateOf(recordToEdit?.note ?: "") }
+    var paymentMode by remember(recordToEdit?.id) { mutableStateOf(recordToEdit?.paymentMode ?: "Cash") }
+    var date by remember(recordToEdit?.id) { mutableStateOf(recordToEdit?.date ?: todayDate) }
+    var note by remember(recordToEdit?.id) { mutableStateOf(recordToEdit?.note ?: "") }
 
-    val saleCategories = listOf("Counter Sale", "Wholesale", "Retail", "Services", "Custom Work", "Other Sale")
-    val expenseCategories = listOf("Shop Rent", "Electricity", "Staff Salary", "Transport/Freight", "Tea & Snacks", "Maintenance", "Packaging", "Tools", "Stationery", "Other Expense")
+    val baseSaleCategories = listOf("Counter Sale", "Wholesale", "Retail", "Services", "Custom Work", "Other Sale")
+    val saleCategories = remember(saleCategory) {
+        if (saleCategory.isNotBlank() && baseSaleCategories.none { it.equals(saleCategory, ignoreCase = true) }) {
+            listOf(saleCategory) + baseSaleCategories
+        } else {
+            baseSaleCategories
+        }
+    }
+    val baseExpenseCategories = listOf(
+        "Product Purchase (No GST)",
+        "Stock Purchase",
+        "Transport/Freight",
+        "Shop Rent",
+        "Electricity",
+        "Staff Salary",
+        "Tea & Snacks",
+        "Maintenance",
+        "Packaging",
+        "Tools",
+        "Stationery",
+        "Other Expense"
+    )
+    val expenseCategories = remember(expenseCategory) {
+        if (expenseCategory.isNotBlank() && baseExpenseCategories.none { it.equals(expenseCategory, ignoreCase = true) }) {
+            listOf(expenseCategory) + baseExpenseCategories
+        } else {
+            baseExpenseCategories
+        }
+    }
     val paymentModes = listOf("Cash", "UPI", "Card", "Bank Transfer", "Cheque")
 
     val activeAmountText = if (type == "SALE") saleAmountText else expenseAmountText
@@ -1035,7 +1074,9 @@ fun AddEditCashflowDialog(
                     placeholder = { Text("0") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dialog_cashflow_amount_field")
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1050,9 +1091,11 @@ fun AddEditCashflowDialog(
                         }
                     },
                     label = { Text("Title / Purpose *") },
-                    placeholder = { Text(if (type == "SALE") "e.g. Counter Sale / Customer Name" else "e.g. Electricity Bill / Shop Rent") },
+                    placeholder = { Text(if (type == "SALE") "e.g. Counter Sale / Customer Name" else "e.g. Paint / Hardware Purchase (No GST)") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dialog_cashflow_title_field")
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1071,10 +1114,14 @@ fun AddEditCashflowDialog(
                             onClick = {
                                 if (type == "SALE") {
                                     saleCategory = catOpt
-                                    if (saleTitle.isBlank()) saleTitle = catOpt
+                                    if (saleTitle.isBlank() || saleCategories.any { it.equals(saleTitle, ignoreCase = true) }) {
+                                        saleTitle = catOpt
+                                    }
                                 } else {
                                     expenseCategory = catOpt
-                                    if (expenseTitle.isBlank()) expenseTitle = catOpt
+                                    if (expenseTitle.isBlank() || expenseCategories.any { it.equals(expenseTitle, ignoreCase = true) }) {
+                                        expenseTitle = catOpt
+                                    }
                                 }
                             },
                             label = { Text(catOpt, fontSize = 11.sp) },
@@ -1082,7 +1129,9 @@ fun AddEditCashflowDialog(
                                 selectedContainerColor = if (type == "SALE") ext.positive else ext.danger,
                                 selectedLabelColor = Color.White
                             ),
-                            modifier = Modifier.heightIn(min = 44.dp)
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .testTag("dialog_category_chip_$catOpt")
                         )
                     }
                 }
