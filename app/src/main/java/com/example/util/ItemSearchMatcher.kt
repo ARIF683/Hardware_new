@@ -47,6 +47,7 @@ object ItemSearchMatcher {
         result = 31 * result + item.barcode.hashCode()
         result = 31 * result + item.aliases.hashCode()
         result = 31 * result + item.unit.hashCode()
+        result = 31 * result + (item.shelfLocation?.hashCode() ?: 0)
         result = 31 * result + (item.mrp?.hashCode() ?: 0)
         return result
     }
@@ -152,6 +153,12 @@ object ItemSearchMatcher {
         sb.append(item.barcode.lowercase(Locale.ROOT)).append(' ')
         sb.append(item.aliases.lowercase(Locale.ROOT)).append(' ')
         sb.append(item.unit.lowercase(Locale.ROOT)).append(' ')
+        item.shelfLocation?.trim()?.takeIf { it.isNotEmpty() }?.let { shelf ->
+            val shelfLower = shelf.lowercase(Locale.ROOT)
+            sb.append(shelfLower).append(' ')
+            sb.append("shelf ").append(shelfLower).append(' ')
+            sb.append(shelfLower.replace(REGEX_NON_ALNUM, "")).append(' ')
+        }
         if (item.mrp != null) sb.append(item.mrp.toString()).append(' ')
 
         return sb.toString()

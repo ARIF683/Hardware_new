@@ -147,6 +147,35 @@
                 <action android:name="com.example.ACTION_QUICK_ADD_EXPENSE" />
             </intent-filter>
         </receiver>
+
+        <activity
+            android:name=".widget.WidgetItemSearchActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="@string/item_search_overlay_title"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/Theme.StockWidgetSearch"
+            android:windowSoftInputMode="stateVisible|adjustResize" />
+
+        <receiver
+            android:name=".widget.ItemSearchWidgetProvider"
+            android:exported="true"
+            android:label="@string/item_search_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_REFRESH_WIDGET" />
+                <action android:name="com.example.widget.ACTION_SET_WIDGET_FILTER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/item_search_widget_info" />
+        </receiver>
+
+        <service
+            android:name=".widget.ItemSearchWidgetService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
     </application>
 
 </manifest>

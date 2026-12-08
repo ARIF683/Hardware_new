@@ -168,8 +168,13 @@ class StockRepository(
 
 
 
+    private fun notifySearchWidgetChanged() {
+        com.example.widget.ItemSearchWidgetProvider.notifyDataChanged(context)
+    }
+
     suspend fun updateItem(item: Item) = withContext(Dispatchers.IO) {
         database.itemDao().insert(item)
+        notifySearchWidgetChanged()
         recordAudit("UPDATE_ITEM", "Updated item: ${item.name} (Code: ${item.code})")
         enqueueOp("upsert", itemListAdapter.toJson(listOf(item)))
         flushQueue()
@@ -333,11 +338,13 @@ class StockRepository(
                                             )
                                         }
                                         database.itemDao().insert(merged)
+                                        notifySearchWidgetChanged()
                                     }
                                 }
                             }
                             "DELETE" -> {
                                 database.itemDao().deleteById(targetId)
+                                notifySearchWidgetChanged()
                                 Log.d(tag, "Realtime removed item $targetId locally")
                             }
                         }
@@ -675,6 +682,7 @@ class StockRepository(
                         }
                     }
                 }
+                notifySearchWidgetChanged()
             }
             if (remoteTx != null && remoteTx.isNotEmpty()) database.transactionDao().insertAll(remoteTx)
 
@@ -920,6 +928,7 @@ class StockRepository(
             }
 
             flushQueue()
+            notifySearchWidgetChanged()
             updated
         } else {
             // New item
@@ -969,6 +978,7 @@ class StockRepository(
                 enqueueOp("tx", txListAdapter.toJson(listOf(tx)))
             }
             flushQueue()
+            notifySearchWidgetChanged()
             newItem
         }
     }
@@ -1043,12 +1053,14 @@ class StockRepository(
             details = "${if (action == "in") "Added" else "Deducted"} $qty ${item.unit} of ${item.name} (Balance: $newBalance ${item.unit})${if (note.isNotBlank()) " · Note: $note" else ""}"
         )
         flushQueue()
+        notifySearchWidgetChanged()
         Result.success(Unit)
     }
 
     suspend fun deleteItem(id: String) = withContext(Dispatchers.IO) {
         val existing = database.itemDao().getItemByIdOnce(id)
         database.itemDao().deleteById(id)
+        notifySearchWidgetChanged()
         val itemLabel = existing?.let {
             if (it.code.isNotBlank()) "${it.name} (Code: ${it.code})" else it.name
         } ?: id
@@ -1059,6 +1071,7 @@ class StockRepository(
 
     suspend fun deleteItems(ids: List<String>) = withContext(Dispatchers.IO) {
         database.itemDao().deleteByIds(ids)
+        notifySearchWidgetChanged()
         recordAudit(
             "DELETE_ITEMS",
             "Deleted ${ids.size} items (IDs: ${ids.take(5).joinToString(", ")}${if (ids.size > 5) "…" else ""})"
@@ -1069,6 +1082,7 @@ class StockRepository(
 
     suspend fun deleteAllData() = withContext(Dispatchers.IO) {
         database.itemDao().deleteAll()
+        notifySearchWidgetChanged()
         enqueueOp("deleteAll", "{}")
 
         database.quotationDao().deleteAll()
@@ -1277,6 +1291,9 @@ class StockRepository(
             database.itemDao().insertAll(newItems)
             enqueueOp("upsert", itemListAdapter.toJson(newItems))
         }
+        if (updatedItems.isNotEmpty() || newItems.isNotEmpty()) {
+            notifySearchWidgetChanged()
+        }
         if (newTransactions.isNotEmpty()) {
             database.transactionDao().insertAll(newTransactions)
             enqueueOp("tx", txListAdapter.toJson(newTransactions))
@@ -1479,6 +1496,7 @@ class StockRepository(
             enqueueOp("deleteAll", "{}")
         }
         database.itemDao().insertAll(items)
+        notifySearchWidgetChanged()
         enqueueOp("upsert", itemListAdapter.toJson(items))
         recordAudit(
             "IMPORT_ITEMS",
@@ -1759,6 +1777,7 @@ class StockRepository(
 
             if (itemsToUpdate.isNotEmpty()) {
                 database.itemDao().insertAll(itemsToUpdate)
+                notifySearchWidgetChanged()
                 enqueueOp("upsert", itemListAdapter.toJson(itemsToUpdate))
             }
             if (txList.isNotEmpty()) {
@@ -1850,6 +1869,7 @@ class StockRepository(
                 if (touchedItems.isNotEmpty()) {
                     val updatedList = touchedItems.values.toList()
                     database.itemDao().insertAll(updatedList)
+                    notifySearchWidgetChanged()
                     enqueueOp("upsert", itemListAdapter.toJson(updatedList))
                 }
                 if (txList.isNotEmpty()) {
@@ -2112,6 +2132,7 @@ class StockRepository(
 
                 if (itemsToUpdate.isNotEmpty()) {
                     database.itemDao().insertAll(itemsToUpdate)
+                    notifySearchWidgetChanged()
                     enqueueOp("upsert", itemListAdapter.toJson(itemsToUpdate))
                 }
                 if (txList.isNotEmpty()) {
@@ -3169,6 +3190,7 @@ class StockRepository(
 
             if (updatedItems.isNotEmpty()) {
                 database.itemDao().insertAll(updatedItems)
+                notifySearchWidgetChanged()
                 enqueueOp("upsert", itemListAdapter.toJson(updatedItems))
             }
 

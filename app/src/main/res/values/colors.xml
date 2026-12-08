@@ -7,4 +7,19 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+
+    <!-- Item Search Widget Light Palette -->
+    <color name="widget_surface">#FFFFFFFF</color>
+    <color name="widget_surface_variant">#FFF1F5F9</color>
+    <color name="widget_border">#FFE2E8F0</color>
+    <color name="widget_text_primary">#FF0F172A</color>
+    <color name="widget_text_secondary">#FF64748B</color>
+    <color name="widget_accent">#FFEA580C</color>
+    <color name="widget_accent_soft">#1FEA580C</color>
+    <color name="widget_positive">#FF16A34A</color>
+    <color name="widget_positive_bg">#FFDCFCE7</color>
+    <color name="widget_warning">#FFD97706</color>
+    <color name="widget_warning_bg">#FFFEF3C7</color>
+    <color name="widget_danger">#FFDC2626</color>
+    <color name="widget_danger_bg">#FFFEE2E2</color>
 </resources>

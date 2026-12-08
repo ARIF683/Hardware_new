@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Item Search Widget Dark Palette -->
+    <color name="widget_surface">#FF16191F</color>
+    <color name="widget_surface_variant">#FF1E222B</color>
+    <color name="widget_border">#FF282D38</color>
+    <color name="widget_text_primary">#FFF8FAFC</color>
+    <color name="widget_text_secondary">#FF94A3B8</color>
+    <color name="widget_accent">#FFF97316</color>
+    <color name="widget_accent_soft">#2DF97316</color>
+    <color name="widget_positive">#FF34D399</color>
+    <color name="widget_positive_bg">#2910B981</color>
+    <color name="widget_warning">#FFFBBF24</color>
+    <color name="widget_warning_bg">#29F59E0B</color>
+    <color name="widget_danger">#FFF87171</color>
+    <color name="widget_danger_bg">#29EF4444</color>
+</resources>

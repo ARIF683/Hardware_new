@@ -109,6 +109,7 @@ import com.example.util.rememberAppHaptics
 
 class MainActivity : ComponentActivity() {
     private val viewModel: StockViewModel by viewModels()
+    private val launchSkipSplash = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -123,8 +124,9 @@ class MainActivity : ComponentActivity() {
                 "dark" -> true
                 else -> systemInDark
             }
+            val skipSplash by launchSkipSplash
             StockManagerTheme(darkTheme = isDarkTheme, customThemeColor = effectiveThemeColor) {
-                MainAppRoot(viewModel = viewModel)
+                MainAppRoot(viewModel = viewModel, skipSplashInitially = skipSplash)
             }
         }
     }
@@ -137,7 +139,23 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingReportIntent(intent: Intent?) {
         if (intent == null) return
+        val widgetItemId = intent.getStringExtra(com.example.widget.ItemSearchWidgetProvider.EXTRA_WIDGET_OPEN_ITEM_ID)
+        if (!widgetItemId.isNullOrBlank()) {
+            launchSkipSplash.value = true
+            viewModel.openItemDetail(widgetItemId)
+            return
+        }
+        if (intent.hasExtra(com.example.widget.ItemSearchWidgetProvider.EXTRA_WIDGET_OPEN_SEARCH_QUERY)) {
+            val widgetQuery = intent.getStringExtra(
+                com.example.widget.ItemSearchWidgetProvider.EXTRA_WIDGET_OPEN_SEARCH_QUERY
+            ).orEmpty()
+            launchSkipSplash.value = true
+            viewModel.searchQuery.value = widgetQuery
+            viewModel.navigateTo(NavigationTab.ITEMS)
+            return
+        }
         if (intent.getStringExtra(DailyReminderScheduler.EXTRA_OPEN_ROUTE) == DailyReminderScheduler.ROUTE_DAILY_CASHFLOW) {
+            launchSkipSplash.value = true
             viewModel.navigateToCashflow(0)
             return
         }
@@ -170,8 +188,8 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun MainAppRoot(viewModel: StockViewModel) {
-    var showSplash by remember { mutableStateOf(true) }
+fun MainAppRoot(viewModel: StockViewModel, skipSplashInitially: Boolean = false) {
+    var showSplash by remember(skipSplashInitially) { mutableStateOf(!skipSplashInitially) }
 
     if (showSplash) {
         SmoothSplashScreen(

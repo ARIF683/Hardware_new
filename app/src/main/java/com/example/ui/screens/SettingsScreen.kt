@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Warehouse
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LightMode
@@ -1020,6 +1021,31 @@ fun SettingsScreen(viewModel: StockViewModel) {
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                )
+                SettingsRowDivider()
+
+                // Row 5: Home Screen Item Search Widget
+                SettingsItemRow(
+                    icon = Icons.Filled.Widgets,
+                    iconTint = ext.info,
+                    title = "Home Screen Search Widget",
+                    subtitle = "Pin instant item, code, size & low-stock search widget",
+                    onClick = {
+                        val requested = com.example.widget.ItemSearchWidgetProvider.requestPinWidget(context)
+                        if (requested) {
+                            viewModel.showToast("Confirm pinning Stock Item Search widget on your home screen")
+                        } else {
+                            viewModel.showToast("Long-press home screen → Widgets → Stock Item Search")
+                        }
+                    },
+                    testTag = "settings_pin_widget_row",
+                    trailingContent = {
+                        SettingsInlinePill(
+                            text = "Add",
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.primary
                         )
                     }
                 )
