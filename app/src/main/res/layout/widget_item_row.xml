@@ -52,7 +52,7 @@
             android:id="@+id/widget_row_price"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="₹3,200"
+            android:text="Cost ₹3,200"
             android:textColor="@color/widget_accent"
             android:textSize="12.5sp"
             android:textStyle="bold" />

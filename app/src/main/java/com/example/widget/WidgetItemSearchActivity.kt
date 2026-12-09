@@ -750,8 +750,8 @@ private fun WidgetSearchResultRow(
     val meta = remember(item.id, item.code, item.brand, item.size, item.shelfLocation, item.type, item.unit) {
         ItemSearchRemoteViewsFactory.buildMetaSummary(item)
     }
-    val priceFormatted = remember(item.price) {
-        "₹${ItemSearchRemoteViewsFactory.formatCompactNumber(item.price)}"
+    val priceFormatted = remember(item.cost) {
+        "Cost ₹${ItemSearchRemoteViewsFactory.formatCompactNumber(item.cost)}"
     }
     val qtyFormatted = remember(item.qty, item.unit) {
         if (item.qty <= 0.0) {

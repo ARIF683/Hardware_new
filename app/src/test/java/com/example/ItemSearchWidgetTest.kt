@@ -54,6 +54,7 @@ class ItemSearchWidgetTest {
             size = "20 ltr",
             aliases = "apex white 20l",
             price = 4850.0,
+            cost = 3950.0,
             qty = 24.0,
             low = 5.0,
             unit = "buckets",
@@ -69,6 +70,7 @@ class ItemSearchWidgetTest {
             size = "40 kg",
             aliases = "wallcare putty",
             price = 890.0,
+            cost = 680.0,
             qty = 3.0,
             low = 10.0,
             unit = "bags",
@@ -83,6 +85,7 @@ class ItemSearchWidgetTest {
             brand = "3M",
             size = "2 inch",
             price = 95.0,
+            cost = 62.0,
             qty = 0.0,
             low = 5.0,
             unit = "pcs",
@@ -149,6 +152,11 @@ class ItemSearchWidgetTest {
         val firstRow = factory.getViewAt(0)
         assertNotNull(firstRow)
 
+        val rowView = firstRow.apply(context, android.widget.FrameLayout(context))
+        val priceText = rowView.findViewById<android.widget.TextView>(R.id.widget_row_price).text.toString()
+        assertEquals("Cost ₹3,950", priceText)
+        assertTrue(!priceText.contains("4,850"))
+
         val meta = ItemSearchRemoteViewsFactory.buildMetaSummary(sampleItems.first())
         assertTrue(meta.contains("AP-20"))
         assertTrue(meta.contains("Shelf A1"))
@@ -208,6 +216,10 @@ class ItemSearchWidgetTest {
                 composeRule.onAllNodesWithTag("widget_search_item_item-1").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("widget_search_item_item-1").assertIsDisplayed()
+        composeRule.onNodeWithText("Cost ₹3,950").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("widget_search_item_item-1").fetchSemanticsNodes().isNotEmpty())
+        composeRule.onNodeWithText("₹4,850").assertDoesNotExist()
+        composeRule.onNodeWithText("Cost ₹4,850").assertDoesNotExist()
 
         // Pin query to widget
         composeRule.onNodeWithTag("widget_search_pin_button").performClick()
@@ -226,6 +238,8 @@ class ItemSearchWidgetTest {
         }
 
         composeRule.onNodeWithText("3M Masking Tape 2 Inch").assertIsDisplayed()
+        composeRule.onNodeWithText("Cost ₹62").assertIsDisplayed()
+        composeRule.onNodeWithText("₹95").assertDoesNotExist()
         composeRule.onNodeWithTag("widget_search_item_item-3").performClick()
         assertEquals("item-3", openedItemId)
     }
@@ -253,7 +267,7 @@ class ItemSearchWidgetTest {
     }
 
     @Test
-    fun `homeScreen quick search card filters items live and opens detail`() {
+    fun `homeScreen does not render quick search card`() {
         runBlocking(Dispatchers.IO) {
             AppDatabase.getDatabase(context).itemDao().insertAll(sampleItems)
         }
@@ -265,16 +279,8 @@ class ItemSearchWidgetTest {
             }
         }
 
-        composeRule.waitUntil(timeoutMillis = 5000) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            vm.allItems.value.size == 3
-        }
-
-        composeRule.onNodeWithTag("home_quick_search_input").performTextReplacement("putty")
         composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("home_quick_search_result_item-2").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_quick_search_result_item-2").performClick()
-        assertEquals(com.example.ui.CurrentScreen.ItemDetail("item-2"), vm.currentScreen.value)
+        assertTrue(composeRule.onAllNodesWithTag("home_quick_search_card").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("home_quick_search_input").fetchSemanticsNodes().isEmpty())
     }
 }

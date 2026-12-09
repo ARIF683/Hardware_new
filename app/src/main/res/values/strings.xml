@@ -14,7 +14,7 @@
     <string name="daily_reminder_hint_sale">Sale ₹ &amp; note (e.g. 2500 or 2500 Paint)</string>
     <string name="daily_reminder_hint_expense">Expense ₹ &amp; note (e.g. 450 Tea or 450 UPI)</string>
     <string name="item_search_widget_label">Stock Item Search</string>
-    <string name="item_search_widget_description">Search hardware items, SKU codes, sizes, stock counts, and prices right from your home screen.</string>
+    <string name="item_search_widget_description">Search hardware items, SKU codes, sizes, stock counts, and cost prices right from your home screen.</string>
     <string name="item_search_widget_hint">Search item, SKU, size…</string>
     <string name="item_search_widget_voice_desc">Voice search item</string>
     <string name="item_search_widget_refresh_desc">Refresh widget inventory</string>

@@ -69,7 +69,7 @@ class ItemSearchRemoteViewsFactory(
 
         views.setTextViewText(R.id.widget_row_name, item.name)
         views.setTextViewText(R.id.widget_row_meta, buildMetaSummary(item))
-        views.setTextViewText(R.id.widget_row_price, "₹${formatCompactNumber(item.price)}")
+        views.setTextViewText(R.id.widget_row_price, "Cost ₹${formatCompactNumber(item.cost)}")
 
         val qtyLabel = if (item.qty <= 0.0) {
             "OUT • 0 ${item.unit}"

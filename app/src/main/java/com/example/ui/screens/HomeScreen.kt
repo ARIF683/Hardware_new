@@ -1,10 +1,7 @@
 package com.example.ui.screens
 
-import android.app.Activity
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,13 +40,10 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Warehouse
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Settings
@@ -61,16 +55,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -144,33 +134,6 @@ fun HomeScreen(viewModel: StockViewModel) {
     var showColorMachineDialog by remember { mutableStateOf(false) }
     var overviewPeriod by remember { mutableStateOf("This Month") }
     var showPeriodMenu by remember { mutableStateOf(false) }
-    var homeSearchQuery by remember { mutableStateOf("") }
-
-    val homeVoiceLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val spoken = result.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-            if (!spoken.isNullOrBlank()) {
-                homeSearchQuery = com.example.util.ItemSearchMatcher.normalizeVoiceInput(spoken)
-            }
-        }
-    }
-
-    val homeSearchMatches = remember(items, homeSearchQuery) {
-        val trimmed = homeSearchQuery.trim()
-        if (trimmed.isBlank()) {
-            emptyList()
-        } else {
-            items.mapNotNull { item ->
-                val score = com.example.util.ItemSearchMatcher.matchScore(item, trimmed)
-                if (score > 0) item to score else null
-            }.sortedByDescending { it.second }
-                .map { it.first }
-        }
-    }
 
     // Cover Banner Photo Picker (tapping hero image updates cover banner)
     val bannerPickerLauncher = rememberLauncherForActivityResult(
@@ -409,193 +372,6 @@ fun HomeScreen(viewModel: StockViewModel) {
                                     modifier = Modifier.fillMaxSize().clip(CircleShape),
                                     contentScale = ContentScale.Crop
                                 )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Quick Item Search Widget Card (in-app live search + 1-tap Home Screen Widget pin)
-        item {
-            Surface(
-                shape = RoundedCornerShape(AstryxTokens.RadiusContainer),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(AstryxTokens.BorderWidth, ext.borderSubtle),
-                shadowElevation = 1.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("home_quick_search_card")
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    OutlinedTextField(
-                        value = homeSearchQuery,
-                        onValueChange = { homeSearchQuery = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("home_quick_search_input"),
-                        singleLine = true,
-                        placeholder = {
-                            Text(
-                                text = "Quick search item, SKU, size, shelf…",
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.Search,
-                                contentDescription = "Quick Search",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        trailingIcon = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (homeSearchQuery.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = { homeSearchQuery = "" },
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .testTag("home_quick_search_clear")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Close,
-                                            contentDescription = "Clear search",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        try {
-                                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                                putExtra(
-                                                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                                                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                                                )
-                                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak item name, code, or size")
-                                            }
-                                            homeVoiceLauncher.launch(intent)
-                                        } catch (_: Exception) {
-                                            viewModel.showToast("Voice recognition is not available on this device")
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .testTag("home_quick_search_voice")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Mic,
-                                        contentDescription = "Voice search",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        val pinned = com.example.widget.ItemSearchWidgetProvider.requestPinWidget(context)
-                                        if (pinned) {
-                                            viewModel.showToast("Confirm pinning Stock Item Search widget to your phone home screen")
-                                        } else {
-                                            viewModel.showToast("Long-press phone home screen → Widgets → Stock Item Search")
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .testTag("home_quick_search_pin_widget")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Widgets,
-                                        contentDescription = "Pin Home Screen Search Widget",
-                                        tint = ext.info
-                                    )
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(AstryxTokens.RadiusElement),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = ext.borderEmphasized
-                        )
-                    )
-
-                    if (homeSearchQuery.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        HorizontalDivider(color = ext.borderSubtle)
-                        if (homeSearchMatches.isEmpty()) {
-                            Text(
-                                text = "No items matching \"${homeSearchQuery.trim()}\"",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp)
-                            )
-                        } else {
-                            homeSearchMatches.take(5).forEach { match ->
-                                val statusColor = when {
-                                    match.qty <= 0.0 -> ext.danger
-                                    viewModel.appSettingsManager.isLowStockOnly(match) -> ext.warning
-                                    else -> ext.positive
-                                }
-                                val meta = com.example.widget.ItemSearchRemoteViewsFactory.buildMetaSummary(match)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            viewModel.openItemDetail(match.id)
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 8.dp)
-                                        .testTag("home_quick_search_result_${match.id}"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = match.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = meta,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            text = "₹${com.example.widget.ItemSearchRemoteViewsFactory.formatCompactNumber(match.price)}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        Text(
-                                            text = if (match.qty <= 0.0) "OUT" else "${com.example.widget.ItemSearchRemoteViewsFactory.formatCompactNumber(match.qty)} ${match.unit}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = statusColor
-                                        )
-                                    }
-                                }
-                            }
-                            if (homeSearchMatches.size > 5) {
-                                TextButton(
-                                    onClick = {
-                                        viewModel.searchQuery.value = homeSearchQuery.trim()
-                                        viewModel.navigateTo(NavigationTab.ITEMS)
-                                    },
-                                    modifier = Modifier
-                                        .align(Alignment.End)
-                                        .testTag("home_quick_search_see_all")
-                                ) {
-                                    Text("View all ${homeSearchMatches.size} in Items →")
-                                }
                             }
                         }
                     }
