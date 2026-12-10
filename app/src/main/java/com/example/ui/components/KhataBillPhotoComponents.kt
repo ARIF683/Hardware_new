@@ -161,7 +161,11 @@ fun RawBillPhotoPickerCard(
     onBillPhotoChanged: (String) -> Unit,
     onUploadPhoto: suspend (ByteArray) -> Result<String>,
     onMessage: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    emptyTitle: String = "Raw Bill Photo (Optional)",
+    attachedTitle: String = "Raw Bill Photo Attached",
+    previewDialogTitle: String = "Raw Bill Photo",
+    testTagPrefix: String = "khata"
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -178,9 +182,9 @@ fun RawBillPhotoPickerCard(
                 if (!res.url.isNullOrBlank()) {
                     onBillPhotoChanged(res.url)
                     if (res.savedLocallyOnly) {
-                        onMessage("Raw bill saved on device (will sync when online)")
+                        onMessage("Bill photo saved on device (will sync when online)")
                     } else {
-                        onMessage("Raw bill photo uploaded ✓")
+                        onMessage("Bill photo uploaded ✓")
                     }
                 } else {
                     onMessage(res.error ?: "Could not process selected bill photo")
@@ -260,7 +264,7 @@ fun RawBillPhotoPickerCard(
     if (showFullPreview && billPhotoUrl.isNotBlank()) {
         FullRawBillPhotoDialog(
             photoUrl = billPhotoUrl,
-            title = "Raw Bill Photo",
+            title = previewDialogTitle,
             subtitle = "Uncropped original view",
             onDismiss = { showFullPreview = false }
         )
@@ -285,13 +289,13 @@ fun RawBillPhotoPickerCard(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (billPhotoUrl.isNotBlank()) "Raw Bill Photo Attached" else "Raw Bill Photo (Optional)",
+                        text = if (billPhotoUrl.isNotBlank()) attachedTitle else emptyTitle,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (isProcessing) "Uploading raw bill photo..." else "Uploaded as-is without cropping",
+                        text = if (isProcessing) "Uploading bill photo..." else "Uploaded as-is without cropping",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -312,7 +316,7 @@ fun RawBillPhotoPickerCard(
                         .heightIn(min = 120.dp, max = 220.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { showFullPreview = true }
-                        .testTag("khata_entry_bill_photo_preview")
+                        .testTag("${testTagPrefix}_entry_bill_photo_preview")
                 ) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth()) {
                         AsyncImage(
@@ -359,7 +363,7 @@ fun RawBillPhotoPickerCard(
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier
                         .heightIn(min = 40.dp)
-                        .testTag("khata_bill_photo_gallery_button")
+                        .testTag("${testTagPrefix}_bill_photo_gallery_button")
                 ) {
                     Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(5.dp))
@@ -372,7 +376,7 @@ fun RawBillPhotoPickerCard(
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier
                         .heightIn(min = 40.dp)
-                        .testTag("khata_bill_photo_camera_button")
+                        .testTag("${testTagPrefix}_bill_photo_camera_button")
                 ) {
                     Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(5.dp))
@@ -387,7 +391,7 @@ fun RawBillPhotoPickerCard(
                         border = BorderStroke(1.dp, ext.danger.copy(alpha = 0.5f)),
                         modifier = Modifier
                             .heightIn(min = 40.dp)
-                            .testTag("khata_bill_photo_remove_button")
+                            .testTag("${testTagPrefix}_bill_photo_remove_button")
                     ) {
                         Icon(
                             Icons.Default.Delete,

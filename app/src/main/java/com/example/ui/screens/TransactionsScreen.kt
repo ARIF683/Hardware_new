@@ -47,10 +47,12 @@ import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -82,6 +84,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -90,11 +93,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import coil.compose.AsyncImage
 import com.example.data.model.DailyCashflowRecord
 import com.example.ui.NavigationTab
 import com.example.ui.StockViewModel
+import com.example.ui.components.FullRawBillPhotoDialog
 import com.example.ui.theme.LocalExtendedColors
+import com.example.util.CashflowMetaCodec
 import com.example.util.DateTimeHelper
+import com.example.util.ImageModelHelper
 import com.example.util.XlsExporter
 import com.example.util.rememberAppHaptics
 import kotlinx.coroutines.Dispatchers
@@ -133,6 +140,7 @@ fun TransactionsScreen(
     var showExportXlsDialog by remember { mutableStateOf(false) }
     var showFixShopRentConfirmDialog by remember { mutableStateOf(false) }
     var dismissShopRentFixBanner by remember { mutableStateOf(false) }
+    var billPhotoPreviewRecord by remember { mutableStateOf<DailyCashflowRecord?>(null) }
     val context = LocalContext.current
 
     val calendar = remember { Calendar.getInstance() }
@@ -213,12 +221,14 @@ fun TransactionsScreen(
             }
             val matchesCategory = selectedCategoryFilter.equals("All", ignoreCase = true) ||
                 rec.category.equals(selectedCategoryFilter, ignoreCase = true)
+            val noteMeta = CashflowMetaCodec.parse(rec.note)
             val matchesQuery = q.isEmpty() ||
                 rec.title.lowercase(Locale.ROOT).contains(q) ||
                 rec.category.lowercase(Locale.ROOT).contains(q) ||
-                rec.note.lowercase(Locale.ROOT).contains(q) ||
+                noteMeta.cleanNote.lowercase(Locale.ROOT).contains(q) ||
                 rec.paymentMode.lowercase(Locale.ROOT).contains(q) ||
-                rec.amount.toString().contains(q)
+                rec.amount.toString().contains(q) ||
+                (noteMeta.billPhotoUrl.isNotBlank() && ("bill".contains(q) || "photo".contains(q)))
 
             matchesType && matchesCategory && matchesQuery
         }
@@ -1305,6 +1315,9 @@ fun TransactionsScreen(
                                 },
                                 onDelete = {
                                     recordToDelete = rec
+                                },
+                                onViewBillPhoto = { target ->
+                                    billPhotoPreviewRecord = target
                                 }
                             )
                         }
@@ -1362,8 +1375,23 @@ fun TransactionsScreen(
                 }
                 showAddDialog = false
                 recordToEdit = null
-            }
+            },
+            onUploadPhoto = { bytes -> viewModel.uploadItemImage(bytes) },
+            onPhotoMessage = { msg -> viewModel.showToast(msg) }
         )
+    }
+
+    billPhotoPreviewRecord?.let { target ->
+        val photoUrl = CashflowMetaCodec.billPhotoUrl(target.note)
+        if (photoUrl.isNotBlank()) {
+            val isSale = target.type.equals("SALE", ignoreCase = true)
+            FullRawBillPhotoDialog(
+                photoUrl = photoUrl,
+                title = target.title.ifBlank { if (isSale) "Sale Bill Photo" else "Expense Bill Photo" },
+                subtitle = "${target.date} · ₹${String.format(Locale.US, "%,.2f", target.amount)}",
+                onDismiss = { billPhotoPreviewRecord = null }
+            )
+        }
     }
 
     recordToDelete?.let { rec ->
@@ -1660,11 +1688,14 @@ private fun SegmentedLedgerTab(
 fun CashflowRowCard(
     record: DailyCashflowRecord,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onViewBillPhoto: ((DailyCashflowRecord) -> Unit)? = null
 ) {
     val ext = LocalExtendedColors.current
     val isSale = record.type.equals("SALE", ignoreCase = true)
     val accentColor = if (isSale) ext.positive else ext.danger
+    val noteMeta = remember(record.note) { CashflowMetaCodec.parse(record.note) }
+    val hasBillPhoto = noteMeta.billPhotoUrl.isNotBlank()
 
     Card(
         shape = RoundedCornerShape(12.dp),
@@ -1689,145 +1720,230 @@ fun CashflowRowCard(
                     .background(accentColor)
             )
 
-            Row(
+            Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        color = accentColor.copy(alpha = 0.14f),
-                        border = BorderStroke(0.8.dp, accentColor.copy(alpha = 0.45f)),
-                        shape = CircleShape,
-                        modifier = Modifier.size(38.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isSale) Icons.AutoMirrored.Filled.TrendingUp else Icons.AutoMirrored.Filled.TrendingDown,
-                                contentDescription = if (isSale) "Sale" else "Expense",
-                                tint = accentColor,
-                                modifier = Modifier.size(18.dp)
+                        Surface(
+                            color = accentColor.copy(alpha = 0.14f),
+                            border = BorderStroke(0.8.dp, accentColor.copy(alpha = 0.45f)),
+                            shape = CircleShape,
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSale) Icons.AutoMirrored.Filled.TrendingUp else Icons.AutoMirrored.Filled.TrendingDown,
+                                    contentDescription = if (isSale) "Sale" else "Expense",
+                                    tint = accentColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = record.title.ifEmpty { if (isSale) "Cash Sale" else "Store Expense" },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline),
+                                    shape = RoundedCornerShape(4.dp)
+                                ) {
+                                    Text(
+                                        text = record.category.uppercase(Locale.ENGLISH),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = accentColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
+
+                                if (record.paymentMode.isNotBlank()) {
+                                    Text(
+                                        text = record.paymentMode,
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+
+                                if (noteMeta.cleanNote.isNotBlank()) {
+                                    Text(
+                                        text = "• ${noteMeta.cleanNote}",
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = record.title.ifEmpty { if (isSale) "Cash Sale" else "Store Expense" },
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            text = if (isSale) {
+                                "+₹${String.format(Locale.US, "%,.2f", record.amount)}"
+                            } else {
+                                "-₹${String.format(Locale.US, "%,.2f", record.amount)}"
+                            },
+                            fontWeight = FontWeight.Black,
+                            fontSize = 14.sp,
+                            color = accentColor,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline),
-                                shape = RoundedCornerShape(4.dp)
+
+                        var dropMenu by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(
+                                onClick = { dropMenu = true },
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("cashflow_more_${record.id}")
                             ) {
-                                Text(
-                                    text = record.category.uppercase(Locale.ENGLISH),
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = accentColor,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "More Options",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-
-                            if (record.paymentMode.isNotBlank()) {
-                                Text(
-                                    text = record.paymentMode,
-                                    fontSize = 10.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false
+                            DropdownMenu(
+                                expanded = dropMenu,
+                                onDismissRequest = { dropMenu = false }
+                            ) {
+                                if (hasBillPhoto && onViewBillPhoto != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("View Bill Photo") },
+                                        onClick = {
+                                            dropMenu = false
+                                            onViewBillPhoto(record)
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.ZoomIn, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(if (hasBillPhoto) "Edit / Replace Bill" else "Edit / Attach Bill") },
+                                    onClick = {
+                                        dropMenu = false
+                                        onEdit()
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (hasBillPhoto) Icons.Default.Edit else Icons.Default.PhotoCamera,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 )
-                            }
-
-                            if (record.note.isNotBlank()) {
-                                Text(
-                                    text = "• ${record.note}",
-                                    fontSize = 10.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
+                                DropdownMenuItem(
+                                    text = { Text("Delete Entry") },
+                                    onClick = {
+                                        dropMenu = false
+                                        onDelete()
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Delete, contentDescription = null, tint = ext.danger)
+                                    }
                                 )
                             }
                         }
                     }
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (isSale) {
-                            "+₹${String.format(Locale.US, "%,.2f", record.amount)}"
-                        } else {
-                            "-₹${String.format(Locale.US, "%,.2f", record.amount)}"
-                        },
-                        fontWeight = FontWeight.Black,
-                        fontSize = 14.sp,
-                        color = accentColor,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    var dropMenu by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(
-                            onClick = { dropMenu = true },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("cashflow_more_${record.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MoreVert,
-                                contentDescription = "More Options",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = dropMenu,
-                            onDismissRequest = { dropMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Edit Entry") },
-                                onClick = {
-                                    dropMenu = false
-                                    onEdit()
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                if (hasBillPhoto) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val billModel = ImageModelHelper.rememberImageModel(noteMeta.billPhotoUrl)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 8.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onViewBillPhoto?.invoke(record) ?: onEdit() }
+                            .testTag("cashflow_bill_thumbnail_${record.id}")
+                    ) {
+                        Column(modifier = Modifier.padding(6.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 110.dp, max = 210.dp)
+                                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AsyncImage(
+                                    model = billModel,
+                                    contentDescription = "${record.title.ifBlank { "Transaction" }} bill photo (uncropped)",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 110.dp, max = 210.dp)
+                                        .padding(2.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Bill Photo (Uncropped)",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.ZoomIn,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = "Tap to zoom",
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Delete Entry") },
-                                onClick = {
-                                    dropMenu = false
-                                    onDelete()
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Delete, contentDescription = null, tint = ext.danger)
-                                }
-                            )
+                            }
                         }
                     }
                 }

@@ -331,12 +331,14 @@ object XlsExporter {
             XlsColumn("Category", 120),
             XlsColumn("Payment Mode", 105),
             XlsColumn("Amount", 100),
-            XlsColumn("Note", 200)
+            XlsColumn("Note", 200),
+            XlsColumn("Bill Photo", 220)
         )
         var netTotal = 0.0
         val rows = records.map { rec ->
             val signedAmount = if (rec.type.equals("EXPENSE", ignoreCase = true)) -rec.amount else rec.amount
             netTotal += signedAmount
+            val noteMeta = CashflowMetaCodec.parse(rec.note)
             listOf(
                 XlsCell.Text(rec.date),
                 XlsCell.Text(rec.type),
@@ -344,7 +346,8 @@ object XlsExporter {
                 XlsCell.Text(rec.category),
                 XlsCell.Text(rec.paymentMode),
                 XlsCell.Number(rec.amount),
-                XlsCell.Text(rec.note)
+                XlsCell.Text(noteMeta.cleanNote),
+                XlsCell.Text(noteMeta.billPhotoUrl)
             )
         }
         val summary = if (records.isNotEmpty()) {
@@ -355,6 +358,7 @@ object XlsExporter {
                 XlsCell.Text(""),
                 XlsCell.Text(""),
                 XlsCell.Number(netTotal),
+                XlsCell.Text(""),
                 XlsCell.Text("")
             )
         } else null

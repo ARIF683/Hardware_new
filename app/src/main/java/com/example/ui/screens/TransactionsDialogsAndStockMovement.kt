@@ -87,7 +87,10 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.DailyCashflowRecord
 import com.example.data.model.TransactionRecord
 import com.example.ui.StockViewModel
+import com.example.ui.components.RawBillPhotoPickerCard
 import com.example.ui.theme.LocalExtendedColors
+import com.example.util.CashflowMetaCodec
+import com.example.util.CashflowNoteMeta
 import com.example.util.DateTimeHelper
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -878,10 +881,15 @@ fun AddEditCashflowDialog(
     recordToEdit: DailyCashflowRecord?,
     initialType: String,
     onDismiss: () -> Unit,
-    onSave: (type: String, amount: Double, title: String, category: String, paymentMode: String, date: String, note: String) -> Unit
+    onSave: (type: String, amount: Double, title: String, category: String, paymentMode: String, date: String, note: String) -> Unit,
+    onUploadPhoto: suspend (ByteArray) -> Result<String> = { Result.failure(IllegalStateException("Upload unavailable")) },
+    onPhotoMessage: (String) -> Unit = {}
 ) {
     val ext = LocalExtendedColors.current
     val todayDate = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    val existingNoteMeta = remember(recordToEdit?.id, recordToEdit?.note) {
+        CashflowMetaCodec.parse(recordToEdit?.note)
+    }
 
     var type by remember { mutableStateOf(recordToEdit?.type ?: initialType) }
 
@@ -924,7 +932,8 @@ fun AddEditCashflowDialog(
 
     var paymentMode by remember(recordToEdit?.id) { mutableStateOf(recordToEdit?.paymentMode ?: "Cash") }
     var date by remember(recordToEdit?.id) { mutableStateOf(recordToEdit?.date ?: todayDate) }
-    var note by remember(recordToEdit?.id) { mutableStateOf(recordToEdit?.note ?: "") }
+    var note by remember(recordToEdit?.id, recordToEdit?.note) { mutableStateOf(existingNoteMeta.cleanNote) }
+    var billPhotoUrl by remember(recordToEdit?.id, recordToEdit?.note) { mutableStateOf(existingNoteMeta.billPhotoUrl) }
 
     val baseSaleCategories = listOf("Counter Sale", "Wholesale", "Retail", "Services", "Custom Work", "Other Sale")
     val saleCategories = remember(saleCategory) {
@@ -1191,13 +1200,33 @@ fun AddEditCashflowDialog(
                     maxLines = 2
                 )
 
+                Spacer(modifier = Modifier.height(10.dp))
+
+                RawBillPhotoPickerCard(
+                    billPhotoUrl = billPhotoUrl,
+                    onBillPhotoChanged = { billPhotoUrl = it },
+                    onUploadPhoto = onUploadPhoto,
+                    onMessage = onPhotoMessage,
+                    emptyTitle = if (type == "SALE") "Sale Bill Photo (Optional)" else "Expense Bill Photo (Optional)",
+                    attachedTitle = if (type == "SALE") "Sale Bill Photo Attached" else "Expense Bill Photo Attached",
+                    previewDialogTitle = if (type == "SALE") "Sale Bill Photo" else "Expense Bill Photo",
+                    testTagPrefix = "cashflow",
+                    modifier = Modifier.testTag("dialog_cashflow_bill_photo_picker")
+                )
+
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Button(
                     onClick = {
                         if (parsedAmount <= 0.0) return@Button
                         val finalTitle = activeTitle.ifBlank { activeCategory }
-                        onSave(type, parsedAmount, finalTitle, activeCategory, paymentMode, date, note)
+                        val encodedNote = CashflowMetaCodec.encode(
+                            CashflowNoteMeta(
+                                cleanNote = note.trim(),
+                                billPhotoUrl = billPhotoUrl.trim()
+                            )
+                        )
+                        onSave(type, parsedAmount, finalTitle, activeCategory, paymentMode, date, encodedNote)
                     },
                     enabled = parsedAmount > 0.0,
                     colors = ButtonDefaults.buttonColors(
