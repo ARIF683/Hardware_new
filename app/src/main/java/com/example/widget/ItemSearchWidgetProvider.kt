@@ -69,7 +69,11 @@ class ItemSearchWidgetProvider : AppWidgetProvider() {
                 val nextMode = runCatching {
                     WidgetFilterMode.valueOf(rawMode ?: WidgetFilterMode.ALL.name)
                 }.getOrDefault(WidgetFilterMode.ALL)
-                WidgetSearchPreferences.setFilterMode(context, nextMode)
+                if (nextMode == WidgetFilterMode.ALL) {
+                    WidgetSearchPreferences.clearAllFilters(context)
+                } else {
+                    WidgetSearchPreferences.setFilterMode(context, nextMode)
+                }
                 notifyDataChanged(context)
             }
             ACTION_REFRESH_WIDGET -> {
@@ -135,9 +139,8 @@ class ItemSearchWidgetProvider : AppWidgetProvider() {
             } catch (_: Throwable) {
                 emptyList()
             }
-            val settingsManager = AppSettingsManager(context)
             appWidgetIds.forEach { appWidgetId ->
-                val views = buildRemoteViews(context, appWidgetId, allItems, settingsManager)
+                val views = buildRemoteViews(context, appWidgetId, allItems)
                 appWidgetManager.updateAppWidget(appWidgetId, views)
                 @Suppress("DEPRECATION")
                 appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetId, R.id.widget_items_list)
@@ -147,26 +150,29 @@ class ItemSearchWidgetProvider : AppWidgetProvider() {
         internal fun buildRemoteViews(
             context: Context,
             appWidgetId: Int,
-            allItems: List<Item>,
-            settingsManager: AppSettingsManager
+            allItems: List<Item>
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_item_search)
             val filterMode = WidgetSearchPreferences.getFilterMode(context)
             val pinnedQuery = WidgetSearchPreferences.getPinnedQuery(context)
-            val lowCount = allItems.count { settingsManager.isLowOrOutOfStock(it) }
+            val facetFilters = WidgetSearchPreferences.getFacetFilters(context)
             val filteredCount = WidgetSearchPreferences.filterItemsForWidget(
                 items = allItems,
-                settingsManager = settingsManager,
                 filterMode = filterMode,
                 pinnedQuery = pinnedQuery,
+                facetFilters = facetFilters,
                 limit = 50
             ).size
 
-            // Search bar hint reflects pinned query when configured
-            val hintText = if (pinnedQuery.isNotBlank()) {
-                "Pinned: $pinnedQuery  •  Tap to search"
-            } else {
-                context.getString(R.string.item_search_widget_hint)
+            // Search bar hint reflects active facet or pinned query when configured
+            val hintText = when {
+                filterMode == WidgetFilterMode.PINNED && pinnedQuery.isNotBlank() ->
+                    "Pinned: $pinnedQuery  •  Tap to search"
+                facetFilters.hasAny() ->
+                    "${facetFilters.summaryLabel()}  •  Tap to search"
+                pinnedQuery.isNotBlank() ->
+                    "Pinned: $pinnedQuery  •  Tap to search"
+                else -> context.getString(R.string.item_search_widget_hint)
             }
             views.setTextViewText(R.id.widget_search_hint, hintText)
 
@@ -212,11 +218,11 @@ class ItemSearchWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_refresh_button, refreshPendingIntent)
 
-            // Chips: All / Low / Pinned
+            // Chips: All / Type / Brand / More / Pinned
             val whiteColor = ContextCompat.getColor(context, android.R.color.white)
             val normalTextColor = ContextCompat.getColor(context, R.color.widget_text_primary)
 
-            val isAllSelected = filterMode == WidgetFilterMode.ALL
+            val isAllSelected = filterMode == WidgetFilterMode.ALL && !facetFilters.hasAny()
             views.setTextViewText(R.id.widget_chip_all, "All (${allItems.size})")
             views.setInt(
                 R.id.widget_chip_all,
@@ -229,17 +235,57 @@ class ItemSearchWidgetProvider : AppWidgetProvider() {
                 buildFilterPendingIntent(context, WidgetFilterMode.ALL, 104)
             )
 
-            val isLowSelected = filterMode == WidgetFilterMode.LOW
-            views.setTextViewText(R.id.widget_chip_low, "Low ($lowCount)")
-            views.setInt(
-                R.id.widget_chip_low,
-                "setBackgroundResource",
-                if (isLowSelected) R.drawable.bg_widget_chip_selected else R.drawable.bg_widget_chip_unselected
+            val isTypeSelected = facetFilters.type.isNotBlank()
+            views.setTextViewText(
+                R.id.widget_chip_type,
+                if (isTypeSelected) facetFilters.type else "Type ▾"
             )
-            views.setTextColor(R.id.widget_chip_low, if (isLowSelected) whiteColor else normalTextColor)
+            views.setInt(
+                R.id.widget_chip_type,
+                "setBackgroundResource",
+                if (isTypeSelected) R.drawable.bg_widget_chip_selected else R.drawable.bg_widget_chip_unselected
+            )
+            views.setTextColor(R.id.widget_chip_type, if (isTypeSelected) whiteColor else normalTextColor)
             views.setOnClickPendingIntent(
-                R.id.widget_chip_low,
-                buildFilterPendingIntent(context, WidgetFilterMode.LOW, 105)
+                R.id.widget_chip_type,
+                buildOpenFacetFilterPendingIntent(context, WidgetFacetDimension.TYPE, 105)
+            )
+
+            val isBrandSelected = facetFilters.brand.isNotBlank()
+            views.setTextViewText(
+                R.id.widget_chip_brand,
+                if (isBrandSelected) facetFilters.brand else "Brand ▾"
+            )
+            views.setInt(
+                R.id.widget_chip_brand,
+                "setBackgroundResource",
+                if (isBrandSelected) R.drawable.bg_widget_chip_selected else R.drawable.bg_widget_chip_unselected
+            )
+            views.setTextColor(R.id.widget_chip_brand, if (isBrandSelected) whiteColor else normalTextColor)
+            views.setOnClickPendingIntent(
+                R.id.widget_chip_brand,
+                buildOpenFacetFilterPendingIntent(context, WidgetFacetDimension.BRAND, 106)
+            )
+
+            val isMoreSelected = facetFilters.size.isNotBlank() ||
+                facetFilters.shelf.isNotBlank() ||
+                facetFilters.unit.isNotBlank()
+            val initialMoreDimension = when {
+                facetFilters.size.isNotBlank() -> WidgetFacetDimension.SIZE
+                facetFilters.shelf.isNotBlank() -> WidgetFacetDimension.SHELF
+                facetFilters.unit.isNotBlank() -> WidgetFacetDimension.UNIT
+                else -> WidgetFacetDimension.SIZE
+            }
+            views.setTextViewText(R.id.widget_chip_more, facetFilters.moreSummaryLabel())
+            views.setInt(
+                R.id.widget_chip_more,
+                "setBackgroundResource",
+                if (isMoreSelected) R.drawable.bg_widget_chip_selected else R.drawable.bg_widget_chip_unselected
+            )
+            views.setTextColor(R.id.widget_chip_more, if (isMoreSelected) whiteColor else normalTextColor)
+            views.setOnClickPendingIntent(
+                R.id.widget_chip_more,
+                buildOpenFacetFilterPendingIntent(context, initialMoreDimension, 107)
             )
 
             if (pinnedQuery.isNotBlank()) {
@@ -258,7 +304,7 @@ class ItemSearchWidgetProvider : AppWidgetProvider() {
                 )
                 views.setOnClickPendingIntent(
                     R.id.widget_chip_pinned,
-                    buildFilterPendingIntent(context, WidgetFilterMode.PINNED, 106)
+                    buildFilterPendingIntent(context, WidgetFilterMode.PINNED, 108)
                 )
             } else {
                 views.setViewVisibility(R.id.widget_chip_pinned, View.GONE)
@@ -266,8 +312,8 @@ class ItemSearchWidgetProvider : AppWidgetProvider() {
 
             // Empty message contextualized by active filter
             val emptyMessage = when {
-                filterMode == WidgetFilterMode.LOW && filteredCount == 0 && allItems.isNotEmpty() ->
-                    "All ${allItems.size} items are healthy.\nTap Search to look up any item."
+                facetFilters.hasAny() && filteredCount == 0 && allItems.isNotEmpty() ->
+                    "No items match ${facetFilters.summaryLabel()}.\nTap All to reset filters."
                 filterMode == WidgetFilterMode.PINNED && filteredCount == 0 ->
                     "No items match \"$pinnedQuery\".\nTap Search to try another query."
                 else -> context.getString(R.string.item_search_widget_empty)
@@ -315,6 +361,23 @@ class ItemSearchWidgetProvider : AppWidgetProvider() {
                 putExtra(EXTRA_WIDGET_FILTER_MODE, mode.name)
             }
             return PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun buildOpenFacetFilterPendingIntent(
+            context: Context,
+            dimension: WidgetFacetDimension,
+            requestCode: Int
+        ): PendingIntent {
+            val intent = Intent(context, WidgetItemSearchActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(WidgetItemSearchActivity.EXTRA_INITIAL_FILTER_TAB, dimension.name)
+            }
+            return PendingIntent.getActivity(
                 context,
                 requestCode,
                 intent,

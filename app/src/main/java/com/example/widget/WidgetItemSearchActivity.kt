@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -102,6 +103,7 @@ import java.util.Locale
 class WidgetItemSearchActivity : ComponentActivity() {
 
     private val initialQueryState = mutableStateOf("")
+    private val initialFilterTabState = mutableStateOf<WidgetFacetDimension?>(null)
     private val voiceTriggerNonce = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -161,6 +163,7 @@ class WidgetItemSearchActivity : ComponentActivity() {
             }
 
             val incomingQuery by initialQueryState
+            val incomingFilterDimension by initialFilterTabState
             val voiceNonce by voiceTriggerNonce
 
             StockManagerTheme(darkTheme = darkTheme, customThemeColor = savedThemeColor) {
@@ -170,6 +173,7 @@ class WidgetItemSearchActivity : ComponentActivity() {
                     isSyncing = isSyncingCloud,
                     settingsManager = settingsManager,
                     initialQuery = incomingQuery,
+                    initialFilterDimension = incomingFilterDimension,
                     voiceTriggerNonce = voiceNonce,
                     onRefreshCatalog = {
                         scope.launch { syncFromCloudIfPossible() }
@@ -207,6 +211,10 @@ class WidgetItemSearchActivity : ComponentActivity() {
     private fun applyIntentExtras(intent: Intent?) {
         val nextQuery = intent?.getStringExtra(EXTRA_INITIAL_QUERY).orEmpty()
         initialQueryState.value = nextQuery
+        val rawDimension = intent?.getStringExtra(EXTRA_INITIAL_FILTER_TAB)
+        initialFilterTabState.value = rawDimension?.let { name ->
+            runCatching { WidgetFacetDimension.valueOf(name) }.getOrNull()
+        }
         if (intent?.getBooleanExtra(EXTRA_START_VOICE, false) == true) {
             voiceTriggerNonce.intValue += 1
         }
@@ -225,6 +233,7 @@ class WidgetItemSearchActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_INITIAL_QUERY = "extra_widget_initial_query"
+        const val EXTRA_INITIAL_FILTER_TAB = "extra_widget_initial_filter_tab"
         const val EXTRA_START_VOICE = "extra_widget_start_voice"
     }
 }
@@ -235,6 +244,7 @@ fun WidgetItemSearchOverlayScreen(
     isLoaded: Boolean,
     settingsManager: AppSettingsManager,
     initialQuery: String = "",
+    initialFilterDimension: WidgetFacetDimension? = null,
     startVoiceImmediately: Boolean = false,
     voiceTriggerNonce: Int = if (startVoiceImmediately) 1 else 0,
     isSyncing: Boolean = false,
@@ -245,28 +255,33 @@ fun WidgetItemSearchOverlayScreen(
 ) {
     val context = LocalContext.current
     var query by remember(initialQuery) { mutableStateOf(initialQuery) }
-    var stockFilter by remember { mutableStateOf(WidgetStockFilter.ALL) }
+    var facetFilters by remember { mutableStateOf(WidgetSearchPreferences.getFacetFilters(context)) }
+    var expandedDimension by remember(initialFilterDimension) { mutableStateOf(initialFilterDimension) }
     var pinnedQuery by remember { mutableStateOf(WidgetSearchPreferences.getPinnedQuery(context)) }
     var recentQueries by remember { mutableStateOf(WidgetSearchPreferences.getRecentQueries(context)) }
 
-    // Synchronous derivation so typing filters immediately with zero coroutine delay or cancellation races
-    val filteredResults = remember(allItems, query, stockFilter, settingsManager) {
-        val statusFiltered = WidgetSearchPreferences.filterByStockStatus(
+    // Synchronous derivation so typing and facet chips filter immediately without coroutine delay
+    val filteredResults = remember(allItems, query, facetFilters) {
+        val facetFiltered = WidgetSearchPreferences.filterByFacets(
             items = allItems,
-            settingsManager = settingsManager,
-            stockFilter = stockFilter
+            facets = facetFilters
         )
         val trimmed = query.trim()
         if (trimmed.isBlank()) {
-            statusFiltered.take(50)
+            facetFiltered.take(50)
         } else {
-            statusFiltered.mapNotNull { item ->
+            facetFiltered.mapNotNull { item ->
                 val score = ItemSearchMatcher.matchScore(item, trimmed)
                 if (score > 0) item to score else null
             }.sortedByDescending { it.second }
                 .map { it.first }
                 .take(50)
         }
+    }
+
+    val resultsListState = rememberLazyListState()
+    LaunchedEffect(facetFilters, query) {
+        resultsListState.scrollToItem(0)
     }
 
     val focusRequester = remember { FocusRequester() }
@@ -307,10 +322,10 @@ fun WidgetItemSearchOverlayScreen(
         }
     }
 
-    LaunchedEffect(voiceTriggerNonce) {
+    LaunchedEffect(voiceTriggerNonce, initialFilterDimension) {
         if (voiceTriggerNonce > 0) {
             triggerVoiceSearch()
-        } else {
+        } else if (initialFilterDimension == null) {
             runCatching { focusRequester.requestFocus() }
         }
     }
@@ -544,33 +559,213 @@ fun WidgetItemSearchOverlayScreen(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Stock filter pills
+                // Catalog facet filter pills: All / Type / Brand / Size / Shelf / Unit
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(WidgetStockFilter.entries) { filter ->
-                        val selected = stockFilter == filter
+                    item(key = "facet_all") {
+                        val allSelected = !facetFilters.hasAny()
                         Surface(
                             shape = RoundedCornerShape(AstryxTokens.RadiusElement),
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                            border = if (selected) null else BorderStroke(1.dp, ext.borderSubtle),
+                            color = if (allSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            border = if (allSelected) null else BorderStroke(1.dp, ext.borderSubtle),
                             modifier = Modifier
                                 .heightIn(min = 34.dp)
                                 .clip(RoundedCornerShape(AstryxTokens.RadiusElement))
-                                .clickable { stockFilter = filter }
-                                .testTag("widget_filter_chip_${filter.name.lowercase()}")
+                                .clickable {
+                                    facetFilters = WidgetFacetFilters()
+                                    expandedDimension = null
+                                    WidgetSearchPreferences.clearAllFilters(context)
+                                    ItemSearchWidgetProvider.notifyDataChanged(context)
+                                }
+                                .testTag("widget_filter_chip_all")
                         ) {
                             Box(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = filter.label,
+                                    text = "All",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                    color = if (allSelected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
                                 )
+                            }
+                        }
+                    }
+
+                    items(WidgetFacetDimension.entries, key = { it.name }) { dimension ->
+                        val activeValue = facetFilters.valueFor(dimension)
+                        val isActive = activeValue.isNotBlank()
+                        val isExpanded = expandedDimension == dimension
+                        val bgColor = when {
+                            isActive -> MaterialTheme.colorScheme.primary
+                            isExpanded -> MaterialTheme.colorScheme.primaryContainer
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        }
+                        val fgColor = when {
+                            isActive -> MaterialTheme.colorScheme.onPrimary
+                            isExpanded -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                        val borderStroke = when {
+                            isActive -> null
+                            isExpanded -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                            else -> BorderStroke(1.dp, ext.borderSubtle)
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(AstryxTokens.RadiusElement),
+                            color = bgColor,
+                            border = borderStroke,
+                            modifier = Modifier
+                                .heightIn(min = 34.dp)
+                                .clip(RoundedCornerShape(AstryxTokens.RadiusElement))
+                                .clickable {
+                                    expandedDimension = if (isExpanded) null else dimension
+                                }
+                                .testTag("widget_filter_chip_${dimension.name.lowercase()}")
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (isActive) "${dimension.label}: $activeValue" else "${dimension.label} ▾",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fgColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Expandable facet value options for selected dimension
+                expandedDimension?.let { dim ->
+                    val options = remember(allItems, dim) {
+                        WidgetSearchPreferences.extractFacetOptions(allItems, dim)
+                    }
+                    val activeValue = facetFilters.valueFor(dim)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    if (options.isEmpty()) {
+                        Text(
+                            text = "No ${dim.label.lowercase()} values added in items yet",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("widget_facet_empty_${dim.name.lowercase()}")
+                        )
+                    } else {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("widget_facet_options_row")
+                        ) {
+                            item(key = "all_${dim.name}") {
+                                val isAllForDim = activeValue.isBlank()
+                                Surface(
+                                    shape = RoundedCornerShape(AstryxTokens.RadiusInner),
+                                    color = if (isAllForDim) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isAllForDim) MaterialTheme.colorScheme.primary else ext.borderSubtle
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 32.dp)
+                                        .clip(RoundedCornerShape(AstryxTokens.RadiusInner))
+                                        .clickable {
+                                            val next = facetFilters.withDimension(dim, "")
+                                            facetFilters = next
+                                            WidgetSearchPreferences.setFacetFilters(
+                                                context,
+                                                next,
+                                                activateFacetFilter = next.hasAny()
+                                            )
+                                            ItemSearchWidgetProvider.notifyDataChanged(context)
+                                        }
+                                        .testTag("widget_facet_option_${dim.name.lowercase()}_all")
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "All ${dim.label}s",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isAllForDim) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            items(options, key = { "${dim.name}_${it.first}" }) { (optionValue, count) ->
+                                val selected = activeValue.equals(optionValue, ignoreCase = true)
+                                Surface(
+                                    shape = RoundedCornerShape(AstryxTokens.RadiusInner),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                    },
+                                    border = if (selected) null else BorderStroke(1.dp, ext.borderSubtle),
+                                    modifier = Modifier
+                                        .heightIn(min = 32.dp)
+                                        .clip(RoundedCornerShape(AstryxTokens.RadiusInner))
+                                        .clickable {
+                                            val next = facetFilters.withDimension(
+                                                dim,
+                                                if (selected) "" else optionValue
+                                            )
+                                            facetFilters = next
+                                            WidgetSearchPreferences.setFacetFilters(
+                                                context,
+                                                next,
+                                                activateFacetFilter = next.hasAny()
+                                            )
+                                            ItemSearchWidgetProvider.notifyDataChanged(context)
+                                        }
+                                        .testTag("widget_facet_option_${dim.name.lowercase()}_$optionValue")
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "$optionValue ($count)",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -638,7 +833,9 @@ fun WidgetItemSearchOverlayScreen(
                             Text(
                                 text = when {
                                     allItems.isEmpty() -> "No inventory items cached yet"
-                                    query.isBlank() -> "No matching stock items"
+                                    facetFilters.hasAny() && query.isBlank() ->
+                                        "No items match ${facetFilters.summaryLabel()}"
+                                    query.isBlank() -> "No matching items"
                                     else -> "No items found for \"$query\""
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
@@ -650,7 +847,7 @@ fun WidgetItemSearchOverlayScreen(
                                 text = if (allItems.isEmpty()) {
                                     "Open Stock or tap Refresh to load your catalog"
                                 } else {
-                                    "Try code, brand, size (20l), shelf, or switch filter"
+                                    "Try clearing Type/Brand/Size filters or search by code or name"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -659,6 +856,7 @@ fun WidgetItemSearchOverlayScreen(
                     }
                 } else {
                     LazyColumn(
+                        state = resultsListState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 120.dp)
@@ -714,6 +912,44 @@ fun WidgetItemSearchOverlayScreen(
                                     color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else if (facetFilters.hasAny()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .padding(end = 8.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    facetFilters = WidgetFacetFilters()
+                                    expandedDimension = null
+                                    WidgetSearchPreferences.clearAllFilters(context)
+                                    ItemSearchWidgetProvider.notifyDataChanged(context)
+                                }
+                                .testTag("widget_active_facet_clear_chip")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = facetFilters.summaryLabel(),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Clear filters",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
                                 )
                             }
                         }

@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.printToString
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.model.Item
@@ -17,12 +18,15 @@ import com.example.data.pref.AppSettingsManager
 import com.example.ui.theme.StockManagerTheme
 import com.example.widget.ItemSearchRemoteViewsFactory
 import com.example.widget.ItemSearchWidgetProvider
+import com.example.widget.WidgetFacetDimension
+import com.example.widget.WidgetFacetFilters
 import com.example.widget.WidgetFilterMode
 import com.example.widget.WidgetItemSearchOverlayScreen
 import com.example.widget.WidgetSearchPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -109,38 +113,46 @@ class ItemSearchWidgetTest {
     }
 
     @Test
-    fun `pinned query and recent history persist and filter matching items`() {
+    fun `pinned query, facet filters, and recent history persist and filter matching items`() {
         WidgetSearchPreferences.setPinnedQuery(context, "20l", activatePinnedFilter = true)
         assertEquals("20l", WidgetSearchPreferences.getPinnedQuery(context))
         assertEquals(WidgetFilterMode.PINNED, WidgetSearchPreferences.getFilterMode(context))
 
         val pinnedMatches = WidgetSearchPreferences.filterItemsForWidget(
             items = sampleItems,
-            settingsManager = settingsManager,
             filterMode = WidgetFilterMode.PINNED,
             pinnedQuery = "20l"
         )
         assertEquals(listOf("item-1"), pinnedMatches.map { it.id })
 
-        val lowMatches = WidgetSearchPreferences.filterItemsForWidget(
+        val brandFacet = WidgetFacetFilters(brand = "Birla White")
+        WidgetSearchPreferences.setFacetFilters(context, brandFacet, activateFacetFilter = true)
+        assertEquals(WidgetFilterMode.FACETS, WidgetSearchPreferences.getFilterMode(context))
+        assertEquals("Birla White", WidgetSearchPreferences.getFacetFilters(context).brand)
+
+        val facetMatches = WidgetSearchPreferences.filterItemsForWidget(
             items = sampleItems,
-            settingsManager = settingsManager,
-            filterMode = WidgetFilterMode.LOW,
-            pinnedQuery = ""
+            filterMode = WidgetFilterMode.FACETS,
+            pinnedQuery = "",
+            facetFilters = brandFacet
         )
-        assertEquals(listOf("item-3", "item-2"), lowMatches.map { it.id })
+        assertEquals(listOf("item-2"), facetMatches.map { it.id })
+
+        val typeOptions = WidgetSearchPreferences.extractFacetOptions(sampleItems, WidgetFacetDimension.TYPE)
+        assertEquals(listOf("Exterior Paint", "Putty", "Tools"), typeOptions.map { it.first })
 
         WidgetSearchPreferences.addRecentQuery(context, "Birla")
         WidgetSearchPreferences.addRecentQuery(context, "20l")
         WidgetSearchPreferences.addRecentQuery(context, "birla")
         assertEquals(listOf("birla", "20l"), WidgetSearchPreferences.getRecentQueries(context))
 
-        WidgetSearchPreferences.setPinnedQuery(context, "", activatePinnedFilter = false)
+        WidgetSearchPreferences.clearAllFilters(context)
         assertEquals(WidgetFilterMode.ALL, WidgetSearchPreferences.getFilterMode(context))
+        assertFalse(WidgetSearchPreferences.getFacetFilters(context).hasAny())
     }
 
     @Test
-    fun `remote views factory loads Room items and builds rows with fillInIntent`() {
+    fun `remote views factory loads Room items and filters by facets`() {
         runBlocking(Dispatchers.IO) {
             AppDatabase.getDatabase(context).itemDao().insertAll(sampleItems)
         }
@@ -161,20 +173,32 @@ class ItemSearchWidgetTest {
         assertTrue(meta.contains("AP-20"))
         assertTrue(meta.contains("Shelf A1"))
 
-        WidgetSearchPreferences.setFilterMode(context, WidgetFilterMode.LOW)
+        WidgetSearchPreferences.setFacetFilters(
+            context,
+            WidgetFacetFilters(type = "Tools", brand = "3M"),
+            activateFacetFilter = true
+        )
         factory.onDataSetChanged()
-        assertEquals(2, factory.count)
+        assertEquals(1, factory.count)
         assertEquals("item-3".hashCode().toLong(), factory.getItemId(0))
+
+        WidgetSearchPreferences.clearAllFilters(context)
+        factory.onDataSetChanged()
+        assertEquals(3, factory.count)
     }
 
     @Test
-    fun `provider handles filter broadcast and builds RemoteViews`() {
+    fun `provider builds RemoteViews with facet chips and resets filters on ALL broadcast`() {
         WidgetSearchPreferences.setPinnedQuery(context, "Putty", activatePinnedFilter = false)
+        WidgetSearchPreferences.setFacetFilters(
+            context,
+            WidgetFacetFilters(type = "Exterior Paint", brand = "Asian Paints"),
+            activateFacetFilter = true
+        )
         val views = ItemSearchWidgetProvider.buildRemoteViews(
             context = context,
             appWidgetId = 42,
-            allItems = sampleItems,
-            settingsManager = settingsManager
+            allItems = sampleItems
         )
         assertNotNull(views)
 
@@ -182,14 +206,15 @@ class ItemSearchWidgetTest {
         provider.onReceive(
             context,
             Intent(ItemSearchWidgetProvider.ACTION_SET_WIDGET_FILTER).apply {
-                putExtra(ItemSearchWidgetProvider.EXTRA_WIDGET_FILTER_MODE, WidgetFilterMode.LOW.name)
+                putExtra(ItemSearchWidgetProvider.EXTRA_WIDGET_FILTER_MODE, WidgetFilterMode.ALL.name)
             }
         )
-        assertEquals(WidgetFilterMode.LOW, WidgetSearchPreferences.getFilterMode(context))
+        assertEquals(WidgetFilterMode.ALL, WidgetSearchPreferences.getFilterMode(context))
+        assertFalse(WidgetSearchPreferences.getFacetFilters(context).hasAny())
     }
 
     @Test
-    fun `overlay filters live by code or size, supports status pills, pins query, and opens item`() {
+    fun `overlay filters live by code, replaces low stock with Type Brand Size facets, and syncs to widget`() {
         var openedItemId = ""
         var openedQueryInItems = ""
 
@@ -210,6 +235,13 @@ class ItemSearchWidgetTest {
             composeRule.onAllNodesWithTag("widget_search_item_item-1").fetchSemanticsNodes().isNotEmpty()
         }
 
+        // Low stock / out of stock filter chips are removed
+        assertTrue(composeRule.onAllNodesWithTag("widget_filter_chip_out_of_stock").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("widget_filter_chip_low_stock").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("widget_filter_chip_type").assertIsDisplayed()
+        composeRule.onNodeWithTag("widget_filter_chip_brand").assertIsDisplayed()
+        composeRule.onNodeWithTag("widget_filter_chip_size").assertIsDisplayed()
+
         composeRule.onNodeWithTag("widget_search_input").performTextReplacement("ap-20")
         composeRule.waitUntil(timeoutMillis = 5000) {
             composeRule.onAllNodesWithTag("widget_search_item_item-2").fetchSemanticsNodes().isEmpty() &&
@@ -217,7 +249,6 @@ class ItemSearchWidgetTest {
         }
         composeRule.onNodeWithTag("widget_search_item_item-1").assertIsDisplayed()
         composeRule.onNodeWithText("Cost ₹3,950").assertIsDisplayed()
-        assertTrue(composeRule.onAllNodesWithTag("widget_search_item_item-1").fetchSemanticsNodes().isNotEmpty())
         composeRule.onNodeWithText("₹4,850").assertDoesNotExist()
         composeRule.onNodeWithText("Cost ₹4,850").assertDoesNotExist()
 
@@ -229,19 +260,53 @@ class ItemSearchWidgetTest {
         composeRule.onNodeWithTag("widget_open_in_items_button").performClick()
         assertEquals("ap-20", openedQueryInItems)
 
-        // Clear search and test OUT filter pill
+        // Clear search and filter by Brand -> 3M
         composeRule.onNodeWithTag("widget_search_clear_button").performClick()
-        composeRule.onNodeWithTag("widget_filter_chip_out_of_stock").performClick()
+        composeRule.onNodeWithTag("widget_filter_chip_brand").performClick()
+        composeRule.onNodeWithTag("widget_facet_option_brand_3M").performClick()
+
         composeRule.waitUntil(timeoutMillis = 5000) {
             composeRule.onAllNodesWithTag("widget_search_item_item-3").fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithTag("widget_search_item_item-1").fetchSemanticsNodes().isEmpty()
         }
+        assertEquals("3M", WidgetSearchPreferences.getFacetFilters(context).brand)
 
         composeRule.onNodeWithText("3M Masking Tape 2 Inch").assertIsDisplayed()
         composeRule.onNodeWithText("Cost ₹62").assertIsDisplayed()
         composeRule.onNodeWithText("₹95").assertDoesNotExist()
         composeRule.onNodeWithTag("widget_search_item_item-3").performClick()
         assertEquals("item-3", openedItemId)
+
+        // Reset via All chip
+        composeRule.onNodeWithTag("widget_filter_chip_all").performClick()
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.onAllNodesWithTag("widget_search_item_item-1").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertFalse(WidgetSearchPreferences.getFacetFilters(context).hasAny())
+    }
+
+    @Test
+    fun `overlay opens directly to requested facet dimension when launched from widget chip`() {
+        composeRule.setContent {
+            StockManagerTheme(darkTheme = false) {
+                WidgetItemSearchOverlayScreen(
+                    allItems = sampleItems,
+                    isLoaded = true,
+                    settingsManager = settingsManager,
+                    initialFilterDimension = WidgetFacetDimension.SIZE,
+                    onOpenItem = { _, _ -> },
+                    onOpenInItems = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("widget_facet_options_row", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("widget_facet_option_size_20 ltr").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("widget_search_item_item-1").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("widget_search_item_item-2").fetchSemanticsNodes().isEmpty())
     }
 
     @Test

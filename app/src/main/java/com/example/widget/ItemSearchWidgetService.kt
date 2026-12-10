@@ -44,11 +44,12 @@ class ItemSearchRemoteViewsFactory(
         }
         val filterMode = WidgetSearchPreferences.getFilterMode(context)
         val pinnedQuery = WidgetSearchPreferences.getPinnedQuery(context)
+        val facetFilters = WidgetSearchPreferences.getFacetFilters(context)
         items = WidgetSearchPreferences.filterItemsForWidget(
             items = allItems,
-            settingsManager = settingsManager,
             filterMode = filterMode,
             pinnedQuery = pinnedQuery,
+            facetFilters = facetFilters,
             limit = 50
         )
     }
