@@ -35,6 +35,7 @@ class DailyReminderReceiver : BroadcastReceiver() {
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED -> {
                 DailyReminderScheduler.scheduleNext(context)
+                com.example.widget.DailyCashflowWidgetProvider.notifyDataChanged(context)
             }
         }
     }

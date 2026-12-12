@@ -377,6 +377,7 @@ object DailyReminderScheduler {
         val appContext = context.applicationContext
         val db = AppDatabase.getDatabase(appContext)
         db.dailyCashflowDao().insert(parsed)
+        com.example.widget.DailyCashflowWidgetProvider.notifyDataChanged(appContext)
 
         val payloadJson = cashflowListAdapter.toJson(listOf(parsed))
         val queueId = db.syncQueueDao().insert(

@@ -1031,7 +1031,7 @@ fun SettingsScreen(viewModel: StockViewModel) {
                     icon = Icons.Filled.Widgets,
                     iconTint = ext.info,
                     title = "Home Screen Search Widget",
-                    subtitle = "Pin instant item, code, size & low-stock search widget",
+                    subtitle = "Pin instant item, code, size, type & brand filter widget",
                     onClick = {
                         val requested = com.example.widget.ItemSearchWidgetProvider.requestPinWidget(context)
                         if (requested) {
@@ -1046,6 +1046,31 @@ fun SettingsScreen(viewModel: StockViewModel) {
                             text = "Add",
                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                )
+                SettingsRowDivider()
+
+                // Row 6: Compact Today's Sales & Expenses Widget
+                SettingsItemRow(
+                    icon = Icons.Filled.Widgets,
+                    iconTint = ext.positive,
+                    title = "Today's Sales & Expenses Widget",
+                    subtitle = "Compact today totals with one-tap + Sale and + Expense buttons",
+                    onClick = {
+                        val requested = com.example.widget.DailyCashflowWidgetProvider.requestPinWidget(context)
+                        if (requested) {
+                            viewModel.showToast("Confirm pinning Today's Sales & Expenses widget on your home screen")
+                        } else {
+                            viewModel.showToast("Long-press home screen → Widgets → Today's Sales & Expenses")
+                        }
+                    },
+                    testTag = "settings_pin_cashflow_widget_row",
+                    trailingContent = {
+                        SettingsInlinePill(
+                            text = "Add",
+                            containerColor = ext.positiveContainer,
+                            contentColor = ext.positive
                         )
                     }
                 )

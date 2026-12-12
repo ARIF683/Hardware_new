@@ -172,6 +172,10 @@ class StockRepository(
         com.example.widget.ItemSearchWidgetProvider.notifyDataChanged(context)
     }
 
+    private fun notifyCashflowWidgetChanged() {
+        com.example.widget.DailyCashflowWidgetProvider.notifyDataChanged(context)
+    }
+
     suspend fun updateItem(item: Item) = withContext(Dispatchers.IO) {
         database.itemDao().insert(item)
         notifySearchWidgetChanged()
@@ -369,10 +373,12 @@ class StockRepository(
                             "INSERT", "UPDATE" -> {
                                 if (cashflow != null) {
                                     database.dailyCashflowDao().insert(cashflow)
+                                    notifyCashflowWidgetChanged()
                                 }
                             }
                             "DELETE" -> {
                                 database.dailyCashflowDao().deleteById(targetId)
+                                notifyCashflowWidgetChanged()
                             }
                         }
                     } catch (e: Exception) {
@@ -707,6 +713,7 @@ class StockRepository(
                         }
                     }
                 }
+                notifyCashflowWidgetChanged()
             }
 
             // Reconcile Quotations
@@ -1095,6 +1102,7 @@ class StockRepository(
         enqueueOp("deleteAllLedgerAccounts", "{}")
 
         database.dailyCashflowDao().deleteAll()
+        notifyCashflowWidgetChanged()
         enqueueOp("deleteAllCashflow", "{}")
 
         database.gstBillDao().deleteAll()
@@ -1382,6 +1390,7 @@ class StockRepository(
                     createdAt = now
                 )
                 database.dailyCashflowDao().insert(cashflowRecord)
+                notifyCashflowWidgetChanged()
                 enqueueOp("upsertCashflow", cashflowListAdapter.toJson(listOf(cashflowRecord)))
             } catch (e: Exception) {
                 Log.e(tag, "Failed to record cash expense for bill", e)
@@ -1906,6 +1915,7 @@ class StockRepository(
                     createdAt = now
                 )
                 database.dailyCashflowDao().insert(cashflowRecord)
+                notifyCashflowWidgetChanged()
                 enqueueOp("upsertCashflow", cashflowListAdapter.toJson(listOf(cashflowRecord)))
             }
 
@@ -2279,6 +2289,7 @@ class StockRepository(
                     createdAt = now
                 )
                 database.dailyCashflowDao().insert(cfRecord)
+                notifyCashflowWidgetChanged()
                 enqueueOp("upsertCashflow", cashflowListAdapter.toJson(listOf(cfRecord)))
                 linkedCashflowId = cfId
             }
@@ -2359,6 +2370,7 @@ class StockRepository(
         val linkedCfId = targetEntry?.let { KhataMetaCodec.parseEntryMeta(it.description).syncedCashflowId }.orEmpty()
         if (linkedCfId.isNotBlank()) {
             database.dailyCashflowDao().deleteById(linkedCfId)
+            notifyCashflowWidgetChanged()
             enqueueOp("deleteCashflow", linkedCfId)
         }
         database.ledgerDao().deleteEntryById(entryId)
@@ -2391,6 +2403,7 @@ class StockRepository(
     suspend fun addDailyCashflow(record: com.example.data.model.DailyCashflowRecord): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             database.dailyCashflowDao().insert(record)
+            notifyCashflowWidgetChanged()
             enqueueOp("upsertCashflow", cashflowListAdapter.toJson(listOf(record)))
             try {
                 supabaseClient.upsertCashflow(listOf(record))
@@ -2408,6 +2421,7 @@ class StockRepository(
     suspend fun updateDailyCashflow(record: com.example.data.model.DailyCashflowRecord): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             database.dailyCashflowDao().update(record)
+            notifyCashflowWidgetChanged()
             enqueueOp("upsertCashflow", cashflowListAdapter.toJson(listOf(record)))
             try {
                 supabaseClient.upsertCashflow(listOf(record))
@@ -2425,6 +2439,7 @@ class StockRepository(
     suspend fun deleteDailyCashflow(id: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             database.dailyCashflowDao().deleteById(id)
+            notifyCashflowWidgetChanged()
             enqueueOp("deleteCashflow", id)
             try {
                 supabaseClient.deleteCashflow(listOf(id))
@@ -2467,6 +2482,7 @@ class StockRepository(
                 rec.copy(category = cleanTo, title = updatedTitle)
             }
             database.dailyCashflowDao().insertAll(updated)
+            notifyCashflowWidgetChanged()
             enqueueOp("upsertCashflow", cashflowListAdapter.toJson(updated))
             try {
                 supabaseClient.upsertCashflow(updated)

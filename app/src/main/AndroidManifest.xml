@@ -176,6 +176,32 @@
             android:name=".widget.ItemSearchWidgetService"
             android:exported="false"
             android:permission="android.permission.BIND_REMOTEVIEWS" />
+
+        <activity
+            android:name=".widget.WidgetQuickCashflowActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="@string/daily_cashflow_widget_label"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/Theme.StockWidgetSearch"
+            android:windowSoftInputMode="stateVisible|adjustResize" />
+
+        <receiver
+            android:name=".widget.DailyCashflowWidgetProvider"
+            android:exported="true"
+            android:label="@string/daily_cashflow_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_REFRESH_CASHFLOW_WIDGET" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/daily_cashflow_widget_info" />
+        </receiver>
     </application>
 
 </manifest>
