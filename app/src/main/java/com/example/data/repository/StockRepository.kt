@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import android.util.Log
 import com.example.data.auth.AuthManager
 import com.example.data.local.AppDatabase
+import com.example.data.model.BakiCapture
 import com.example.data.model.ColorTintLog
 import com.example.data.model.DailyCashflowRecord
 import com.example.data.model.GstBillRecord
@@ -476,6 +477,16 @@ class StockRepository(
                     } catch (e: Exception) { Log.e(tag, "Error handling realtime color tint log", e) }
                 }
             },
+            onBakiCaptureChanged = { type, capture, oldId ->
+                repositoryScope.launch {
+                    try {
+                        when (type) {
+                            "INSERT", "UPDATE" -> if (capture != null) database.bakiCaptureDao().insert(capture)
+                            "DELETE" -> if (oldId != null) database.bakiCaptureDao().deleteById(oldId)
+                        }
+                    } catch (e: Exception) { Log.e(tag, "Error handling realtime baki capture", e) }
+                }
+            },
             onStoreProfileChanged = { remoteProfile ->
                 repositoryScope.launch {
                     applyRemoteStoreProfile(remoteProfile)
@@ -830,6 +841,12 @@ class StockRepository(
                         }
                     }
                 }
+            }
+
+            try {
+                refreshBakiCaptures()
+            } catch (e: Exception) {
+                Log.w(tag, "Failed to sync baki captures from Supabase", e)
             }
 
             try {
@@ -2166,6 +2183,61 @@ class StockRepository(
     // ==================== LEDGER / KHATA ====================
     val allLedgerAccounts: Flow<List<com.example.data.model.LedgerAccount>> = database.ledgerDao().getAllAccounts()
     val allLedgerEntries: Flow<List<com.example.data.model.LedgerEntry>> = database.ledgerDao().getAllEntriesFlow()
+    val allBakiCaptures: Flow<List<BakiCapture>> = database.bakiCaptureDao().getAllCaptures()
+
+    private val _bakiCapturesSyncing = MutableStateFlow(false)
+    val bakiCapturesSyncing: StateFlow<Boolean> = _bakiCapturesSyncing.asStateFlow()
+
+    private val _bakiCapturesError = MutableStateFlow<String?>(null)
+    val bakiCapturesError: StateFlow<String?> = _bakiCapturesError.asStateFlow()
+
+    suspend fun refreshBakiCaptures(limit: Int = 200): Result<Int> = withContext(Dispatchers.IO) {
+        if (!supabaseClient.isConfigured()) {
+            val msg = "Supabase not configured. Set SUPABASE_URL and SUPABASE_KEY in Secrets."
+            _bakiCapturesError.value = msg
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        _bakiCapturesSyncing.value = true
+        _bakiCapturesError.value = null
+        try {
+            val captures = supabaseClient.fetchBakiCaptures(limit = limit)
+            val remoteIds = captures.map { it.id }.toSet()
+            val localList = database.bakiCaptureDao().getAllCapturesList()
+            for (local in localList) {
+                if (local.id !in remoteIds) {
+                    database.bakiCaptureDao().deleteById(local.id)
+                }
+            }
+            if (captures.isNotEmpty()) {
+                database.bakiCaptureDao().insertAll(captures)
+            }
+            _bakiCapturesError.value = null
+            Result.success(captures.size)
+        } catch (e: Exception) {
+            Log.w(tag, "Failed to refresh baki captures", e)
+            val msg = e.message ?: "Unable to fetch credit captures"
+            _bakiCapturesError.value = msg
+            Result.failure(e)
+        } finally {
+            _bakiCapturesSyncing.value = false
+        }
+    }
+
+    suspend fun setBakiCaptureSettled(capture: BakiCapture, settled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val settledAt = if (settled) nowIso() else null
+            supabaseClient.updateBakiCaptureSettled(capture.id, settled, settledAt)
+            database.bakiCaptureDao().insert(capture.copy(isSettled = settled, settledAt = settledAt))
+            recordAudit(
+                if (settled) "SETTLE_BAKI_CAPTURE" else "REOPEN_BAKI_CAPTURE",
+                "${if (settled) "Marked settled" else "Marked pending"} baki capture #${capture.id} (${capture.customerName} ₹${capture.amountRupees})"
+            )
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(tag, "Failed updating baki capture settled status", e)
+            Result.failure(e)
+        }
+    }
 
     fun getEntriesForAccount(accountId: String): Flow<List<com.example.data.model.LedgerEntry>> {
         return database.ledgerDao().getEntriesForAccount(accountId)

@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.util.Log
+import com.example.data.model.BakiCapture
 import com.example.data.model.ColorTintLog
 import com.example.data.model.DailyCashflowRecord
 import com.example.data.model.GstBillRecord
@@ -1309,6 +1310,127 @@ class SupabaseClient(
         }
     }
 
+    // ==================== BAKI CAPTURES (CLOUDINARY) SYNC ====================
+    private fun executeBakiCapturesRequest(
+        buildWithToken: (bearerToken: String) -> Request
+    ): Response {
+        val userToken = accessTokenProvider?.invoke()?.trim().orEmpty()
+        if (userToken.isNotBlank()) {
+            val firstResp = executeSupabaseCall(buildWithToken(userToken))
+            if (firstResp.code != 401 && firstResp.code != 403) {
+                return firstResp
+            }
+            firstResp.close()
+        }
+        return okHttpClient.newCall(buildWithToken(apiKey)).execute()
+    }
+
+    suspend fun fetchBakiCaptures(limit: Int = 200): List<BakiCapture> = withContext(Dispatchers.IO) {
+        if (!isConfigured()) {
+            throw IllegalStateException("Supabase credentials missing. Configure SUPABASE_URL and SUPABASE_KEY in Secrets.")
+        }
+        val endpoint =
+            "$baseUrl/rest/v1/baki_captures" +
+                "?select=id,local_entry_id,image_url,cloudinary_public_id,customer_name,amount_rupees,note,is_settled,created_at,settled_at" +
+                "&order=created_at.desc&limit=$limit"
+
+        fun buildGetRequest(token: String): Request = Request.Builder()
+            .url(endpoint)
+            .get()
+            .addHeader("apikey", apiKey)
+            .addHeader("Authorization", "Bearer $token")
+            .addHeader("Accept", "application/json")
+            .build()
+
+        executeBakiCapturesRequest(::buildGetRequest).use { resp ->
+            if (!resp.isSuccessful) {
+                val err = resp.body?.string()?.take(200) ?: "HTTP ${resp.code}"
+                throw java.io.IOException("Failed to fetch baki captures (HTTP ${resp.code}): $err")
+            }
+            val body = resp.body?.string().orEmpty()
+            if (body.isBlank()) return@withContext emptyList()
+            val arr = JSONArray(body)
+            val captures = ArrayList<BakiCapture>(arr.length())
+            for (i in 0 until arr.length()) {
+                captures.add(parseBakiCaptureFromDb(arr.getJSONObject(i)))
+            }
+            captures
+        }
+    }
+
+    suspend fun updateBakiCaptureSettled(
+        id: Long,
+        isSettled: Boolean,
+        settledAt: String?
+    ): Unit = withContext(Dispatchers.IO) {
+        if (!isConfigured()) {
+            throw IllegalStateException("Supabase credentials missing. Configure SUPABASE_URL and SUPABASE_KEY in Secrets.")
+        }
+        val endpoint = "$baseUrl/rest/v1/baki_captures?id=eq.$id"
+        val payload = JSONObject().apply {
+            put("is_settled", isSettled)
+            if (isSettled && !settledAt.isNullOrBlank()) {
+                put("settled_at", settledAt)
+            } else {
+                put("settled_at", JSONObject.NULL)
+            }
+        }
+
+        fun buildPatchRequest(token: String): Request = Request.Builder()
+            .url(endpoint)
+            .addHeader("apikey", apiKey)
+            .addHeader("Authorization", "Bearer $token")
+            .addHeader("Content-Type", "application/json")
+            .addHeader("Prefer", "return=minimal")
+            .patch(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        executeBakiCapturesRequest(::buildPatchRequest).use { resp ->
+            if (!resp.isSuccessful) {
+                val err = resp.body?.string()?.take(200) ?: "HTTP ${resp.code}"
+                throw java.io.IOException("Failed to update baki capture (HTTP ${resp.code}): $err")
+            }
+        }
+    }
+
+    fun parseBakiCaptureFromDb(obj: JSONObject): BakiCapture {
+        fun optSafe(key: String, fallback: String = ""): String {
+            if (obj.isNull(key) || !obj.has(key)) return fallback
+            val v = obj.optString(key, fallback)
+            return if (v == "null") fallback else v
+        }
+        val rawImageUrl = optSafe("image_url").trim()
+        val normalizedUrl = if (rawImageUrl.startsWith("http://res.cloudinary.com/", ignoreCase = true)) {
+            "https://" + rawImageUrl.substring("http://".length)
+        } else {
+            rawImageUrl
+        }
+        val amountVal = when {
+            obj.isNull("amount_rupees") || !obj.has("amount_rupees") -> 0
+            else -> {
+                val d = obj.optDouble("amount_rupees", 0.0)
+                if (d.isNaN()) obj.optInt("amount_rupees", 0) else kotlin.math.round(d).toInt()
+            }
+        }
+        val localEntryIdVal = if (obj.has("local_entry_id") && !obj.isNull("local_entry_id")) {
+            obj.optLong("local_entry_id")
+        } else {
+            null
+        }
+        return BakiCapture(
+            id = obj.optLong("id", 0L),
+            localEntryId = localEntryIdVal,
+            imageUrl = normalizedUrl,
+            cloudinaryPublicId = optSafe("cloudinary_public_id").takeIf { it.isNotBlank() },
+            customerName = optSafe("customer_name", "Customer").ifBlank { "Customer" },
+            amountRupees = amountVal,
+            note = optSafe("note"),
+            isSettled = obj.optBoolean("is_settled", false),
+            createdAt = optSafe("created_at"),
+            settledAt = optSafe("settled_at").takeIf { it.isNotBlank() }
+        )
+    }
+
     fun parseItemFromDb(obj: JSONObject): Item {
         val mrpVal = if (obj.has("mrp") && !obj.isNull("mrp")) {
             val v = obj.optDouble("mrp")
@@ -1493,6 +1615,7 @@ class SupabaseClient(
         onLedgerEntryChanged: ((type: String, entry: LedgerEntry?, oldId: String?) -> Unit)? = null,
         onGstBillChanged: ((type: String, bill: GstBillRecord?, oldId: String?) -> Unit)? = null,
         onColorTintLogChanged: ((type: String, log: ColorTintLog?, oldId: String?) -> Unit)? = null,
+        onBakiCaptureChanged: ((type: String, capture: BakiCapture?, oldId: Long?) -> Unit)? = null,
         onStoreProfileChanged: ((RemoteStoreProfile) -> Unit)? = null,
         onClosedOrFailed: () -> Unit
     ): WebSocket? {
@@ -1542,7 +1665,8 @@ class SupabaseClient(
                     "ledger_accounts",
                     "ledger_entries",
                     "gst_bills",
-                    "color_tint_logs"
+                    "color_tint_logs",
+                    "baki_captures"
                 )
                 tables.forEach { table ->
                     val payloadObj = JSONObject().apply {
@@ -1555,7 +1679,7 @@ class SupabaseClient(
                                     put("event", "*")
                                     put("schema", "public")
                                     put("table", table)
-                                    if (scopedTeamId != null) {
+                                    if (scopedTeamId != null && table != "baki_captures") {
                                         put("filter", "team_id=eq.$scopedTeamId")
                                     }
                                 })
@@ -1695,6 +1819,16 @@ class SupabaseClient(
                             } else if (type == "DELETE") {
                                 val oldId = extractOldId("tint_record_id")
                                 onColorTintLogChanged?.invoke("DELETE", null, oldId)
+                            }
+                        } else if (topic.contains("baki_captures") || table == "baki_captures") {
+                            if (type == "INSERT" || type == "UPDATE") {
+                                record?.let {
+                                    val capture = parseBakiCaptureFromDb(it)
+                                    onBakiCaptureChanged?.invoke(type, capture, null)
+                                }
+                            } else if (type == "DELETE") {
+                                val oldId = extractOldId()?.toLongOrNull()
+                                onBakiCaptureChanged?.invoke("DELETE", null, oldId)
                             }
                         } else if (topic.contains("items") || table == "items") {
                             if (type == "INSERT" || type == "UPDATE") {

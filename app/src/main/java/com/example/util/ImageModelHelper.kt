@@ -15,7 +15,12 @@ object ImageModelHelper {
                 imageUrl
             }
         } else {
-            imageUrl.trim()
+            val trimmed = imageUrl.trim()
+            if (trimmed.startsWith("http://res.cloudinary.com/", ignoreCase = true)) {
+                "https://" + trimmed.substring("http://".length)
+            } else {
+                trimmed
+            }
         }
     }
 

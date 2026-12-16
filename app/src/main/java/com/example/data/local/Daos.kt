@@ -247,4 +247,23 @@ interface GstBillDao {
     suspend fun deleteAll()
 }
 
+@Dao
+interface BakiCaptureDao {
+    @Query("SELECT * FROM baki_captures ORDER BY created_at DESC, id DESC")
+    fun getAllCaptures(): Flow<List<com.example.data.model.BakiCapture>>
 
+    @Query("SELECT * FROM baki_captures ORDER BY created_at DESC, id DESC")
+    suspend fun getAllCapturesList(): List<com.example.data.model.BakiCapture>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(capture: com.example.data.model.BakiCapture)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(captures: List<com.example.data.model.BakiCapture>)
+
+    @Query("DELETE FROM baki_captures WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM baki_captures")
+    suspend fun deleteAll()
+}

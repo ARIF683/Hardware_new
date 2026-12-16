@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
@@ -72,6 +73,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,15 +86,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.model.BakiCapture
 import com.example.data.model.LedgerAccount
 import com.example.data.model.LedgerEntry
 import com.example.ui.StockViewModel
+import com.example.ui.components.BakiCaptureCard
+import com.example.ui.components.BakiCaptureStatusFilter
+import com.example.ui.components.BakiCapturesControlsHeader
+import com.example.ui.components.BakiCapturesEmptyState
 import com.example.ui.components.CustomerRawBillsDialog
 import com.example.ui.components.FullRawBillPhotoDialog
 import com.example.ui.components.KhataDisplayBillPhoto
@@ -122,12 +131,23 @@ fun LedgerScreen(viewModel: StockViewModel) {
     val ext = LocalExtendedColors.current
     val accounts by viewModel.allLedgerAccounts.collectAsState()
     val allEntries by viewModel.allLedgerEntries.collectAsState()
+    val bakiCaptures by viewModel.allBakiCaptures.collectAsState()
+    val bakiSyncing by viewModel.bakiCapturesSyncing.collectAsState()
+    val bakiError by viewModel.bakiCapturesError.collectAsState()
     val isAdmin by viewModel.isAdmin.collectAsState()
 
-    var selectedTab by remember { mutableStateOf(0) } // 0 = Customers, 1 = Contractors, 2 = Suppliers
+    var selectedTab by remember { mutableStateOf(0) } // 0 = Customers, 1 = Contractors, 2 = Suppliers, 3 = Baki Captures
     var searchQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf("BALANCE_DESC") } // BALANCE_DESC, NAME_ASC, DUE_ONLY, OVERDUE_ONLY, OVER_LIMIT, ARCHIVED
     var showSortMenu by remember { mutableStateOf(false) }
+    var bakiStatusFilter by remember { mutableStateOf(BakiCaptureStatusFilter.ALL) }
+    var inspectingBakiCapture by remember { mutableStateOf<BakiCapture?>(null) }
+
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == 3) {
+            viewModel.refreshBakiCaptures(showFeedback = false)
+        }
+    }
 
     var showAddAccountDialog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<LedgerAccount?>(null) }
@@ -196,6 +216,24 @@ fun LedgerScreen(viewModel: StockViewModel) {
         }
     }
 
+    val filteredBakiCaptures = remember(bakiCaptures, searchQuery, bakiStatusFilter) {
+        val q = searchQuery.trim()
+        bakiCaptures.filter { cap ->
+            val matchStatus = when (bakiStatusFilter) {
+                BakiCaptureStatusFilter.ALL -> true
+                BakiCaptureStatusFilter.PENDING -> !cap.isSettled
+                BakiCaptureStatusFilter.SETTLED -> cap.isSettled
+            }
+            val dateKey = DateTimeHelper.utcIsoToLocalDateKey(cap.createdAt)
+            val matchQuery = q.isEmpty() ||
+                cap.customerName.contains(q, ignoreCase = true) ||
+                cap.note.contains(q, ignoreCase = true) ||
+                cap.amountRupees.toString().contains(q) ||
+                dateKey.contains(q, ignoreCase = true)
+            matchStatus && matchQuery
+        }
+    }
+
     val totalReceivable = remember(activeAccounts) {
         KhataMath.roundPaise(activeAccounts.filter { !it.type.equals("SUPPLIER", ignoreCase = true) && it.netBalance > 0.005 }.sumOf { it.netBalance })
     }
@@ -236,7 +274,9 @@ fun LedgerScreen(viewModel: StockViewModel) {
             .background(MaterialTheme.colorScheme.background)
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("khata_ledger_lazy_column"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -449,7 +489,7 @@ fun LedgerScreen(viewModel: StockViewModel) {
                 }
             }
 
-            // 3. 3-Tab Segmented Switcher: Customers | Contractors | Suppliers
+            // 3. 4-Tab Segmented Switcher: Customers | Contractors | Suppliers | Baki Captures
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -460,13 +500,19 @@ fun LedgerScreen(viewModel: StockViewModel) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                             .padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         val tabs = listOf(
                             Triple(0, "Customers ($customerCount)", "khata_customers_tab"),
                             Triple(1, "Contractors ($contractorCount)", "khata_contractors_tab"),
-                            Triple(2, "Suppliers ($supplierCount)", "khata_suppliers_tab")
+                            Triple(2, "Suppliers ($supplierCount)", "khata_suppliers_tab"),
+                            Triple(
+                                3,
+                                stringResource(R.string.khata_tab_baki_captures, bakiCaptures.size),
+                                "khata_baki_captures_tab"
+                            )
                         )
                         tabs.forEach { (tabIdx, title, tag) ->
                             val isSelected = selectedTab == tabIdx
@@ -475,20 +521,21 @@ fun LedgerScreen(viewModel: StockViewModel) {
                                 color = if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent,
                                 border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(42.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(9.dp))
                                     .clickable { selectedTab = tabIdx }
                                     .testTag(tag)
                             ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
                                     Text(
                                         text = title,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                         color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -504,7 +551,11 @@ fun LedgerScreen(viewModel: StockViewModel) {
                     onValueChange = { searchQuery = it },
                     placeholder = {
                         Text(
-                            text = "Search name, phone, GSTIN, or site...",
+                            text = if (selectedTab == 3) {
+                                stringResource(R.string.khata_baki_search_hint)
+                            } else {
+                                "Search name, phone, GSTIN, or site..."
+                            },
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -559,8 +610,39 @@ fun LedgerScreen(viewModel: StockViewModel) {
                 )
             }
 
-            // 5. Account Cards or Empty State
-            if (filteredAccounts.isEmpty()) {
+            // 5. Account Cards / Baki Captures or Empty State
+            if (selectedTab == 3) {
+                item {
+                    BakiCapturesControlsHeader(
+                        captures = bakiCaptures,
+                        statusFilter = bakiStatusFilter,
+                        onStatusFilterSelected = { bakiStatusFilter = it },
+                        isSyncing = bakiSyncing,
+                        errorMessage = bakiError,
+                        onRetrySync = { viewModel.refreshBakiCaptures(showFeedback = true) }
+                    )
+                }
+                if (filteredBakiCaptures.isEmpty()) {
+                    item {
+                        BakiCapturesEmptyState(
+                            hasAnyCaptures = bakiCaptures.isNotEmpty(),
+                            isSyncing = bakiSyncing,
+                            onFetchNow = { viewModel.refreshBakiCaptures(showFeedback = true) }
+                        )
+                    }
+                } else {
+                    items(filteredBakiCaptures, key = { "baki_${it.id}" }) { capture ->
+                        BakiCaptureCard(
+                            capture = capture,
+                            onInspectPhoto = { inspectingBakiCapture = capture },
+                            onToggleSettled = {
+                                haptics.confirm()
+                                viewModel.toggleBakiCaptureSettled(capture)
+                            }
+                        )
+                    }
+                }
+            } else if (filteredAccounts.isEmpty()) {
                 item {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -629,33 +711,83 @@ fun LedgerScreen(viewModel: StockViewModel) {
             }
         }
 
-        Button(
-            onClick = { showAddAccountDialog = true },
-            shape = CircleShape,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ),
-            elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp),
-            contentPadding = PaddingValues(horizontal = 22.dp),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 16.dp)
-                .height(48.dp)
-                .testTag("khata_add_account_button")
-        ) {
-            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = when (selectedTab) {
-                    1 -> "Add Contractor"
-                    2 -> "Add Supplier"
-                    else -> "Add Customer"
-                },
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold
-            )
+        if (selectedTab == 3) {
+            Button(
+                onClick = { viewModel.refreshBakiCaptures(showFeedback = true) },
+                enabled = !bakiSyncing,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp),
+                contentPadding = PaddingValues(horizontal = 22.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 16.dp)
+                    .height(48.dp)
+                    .testTag("khata_sync_baki_button")
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(
+                        if (bakiSyncing) R.string.khata_baki_syncing else R.string.khata_baki_sync_button
+                    ),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        } else {
+            Button(
+                onClick = { showAddAccountDialog = true },
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp),
+                contentPadding = PaddingValues(horizontal = 22.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 16.dp)
+                    .height(48.dp)
+                    .testTag("khata_add_account_button")
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = when (selectedTab) {
+                        1 -> "Add Contractor"
+                        2 -> "Add Supplier"
+                        else -> "Add Customer"
+                    },
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
+    }
+
+    inspectingBakiCapture?.let { capture ->
+        val localDate = DateTimeHelper.utcIsoToLocalDateKey(capture.createdAt)
+        val localTime = DateTimeHelper.utcIsoToLocalTimeLabel(capture.createdAt)
+        val subtitle = buildString {
+            append("₹${capture.amountRupees}")
+            if (localDate.isNotBlank()) {
+                append(" · $localDate")
+                if (localTime.isNotBlank()) append(" $localTime")
+            }
+            if (capture.note.isNotBlank()) {
+                append(" · ${capture.note}")
+            }
+        }
+        FullRawBillPhotoDialog(
+            photoUrl = capture.imageUrl,
+            title = capture.customerName.ifBlank { "Customer" },
+            subtitle = subtitle,
+            onDismiss = { inspectingBakiCapture = null }
+        )
     }
 
     if (showAddAccountDialog) {

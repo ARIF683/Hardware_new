@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.auth.AuthManager
+import com.example.data.model.BakiCapture
 import com.example.data.model.ColorTintLog
 import com.example.data.model.DailyCashflowRecord
 import com.example.data.model.AnnouncementConfig
@@ -437,6 +438,12 @@ class StockViewModel(application: Application) : AndroidViewModel(application) {
 
     val allLedgerEntries: StateFlow<List<LedgerEntry>> = repository.allLedgerEntries
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allBakiCaptures: StateFlow<List<BakiCapture>> = repository.allBakiCaptures
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val bakiCapturesSyncing: StateFlow<Boolean> = repository.bakiCapturesSyncing
+    val bakiCapturesError: StateFlow<String?> = repository.bakiCapturesError
 
     val allDailyCashflow: StateFlow<List<DailyCashflowRecord>> = repository.allDailyCashflow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1483,6 +1490,32 @@ class StockViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.deleteLedgerEntry(entryId, accountId)
             showToast("Entry deleted")
+        }
+    }
+
+    fun refreshBakiCaptures(showFeedback: Boolean = false) {
+        viewModelScope.launch {
+            val res = repository.refreshBakiCaptures()
+            if (showFeedback) {
+                if (res.isSuccess) {
+                    val count = res.getOrDefault(0)
+                    showToast("Synced $count credit ${if (count == 1) "capture" else "captures"} ✓")
+                } else {
+                    showToast("Sync failed: ${res.exceptionOrNull()?.message ?: "Unable to fetch"}")
+                }
+            }
+        }
+    }
+
+    fun toggleBakiCaptureSettled(capture: BakiCapture) {
+        viewModelScope.launch {
+            val targetSettled = !capture.isSettled
+            val res = repository.setBakiCaptureSettled(capture, targetSettled)
+            if (res.isSuccess) {
+                showToast(if (targetSettled) "Marked settled ✓" else "Marked pending")
+            } else {
+                showToast("Could not update status: ${res.exceptionOrNull()?.message}")
+            }
         }
     }
 

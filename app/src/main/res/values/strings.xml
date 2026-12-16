@@ -49,4 +49,23 @@
     <string name="daily_cashflow_widget_close_desc">Close quick entry</string>
     <string name="daily_cashflow_widget_invalid_amount">Enter an amount greater than 0</string>
     <string name="daily_cashflow_widget_saved_toast">Saved %1$s %2$s</string>
+    <string name="khata_tab_baki_captures">Baki Captures (%1$d)</string>
+    <string name="khata_baki_search_hint">Search person, note, amount, or date…</string>
+    <string name="khata_baki_sync_button">Sync Captures</string>
+    <string name="khata_baki_syncing">Syncing captures…</string>
+    <string name="khata_baki_filter_all">All (%1$d)</string>
+    <string name="khata_baki_filter_pending">Pending (%1$d)</string>
+    <string name="khata_baki_filter_settled">Settled (%1$d)</string>
+    <string name="khata_baki_status_pending">Pending</string>
+    <string name="khata_baki_status_settled">Settled</string>
+    <string name="khata_baki_mark_settled">Mark Settled</string>
+    <string name="khata_baki_reopen">Reopen</string>
+    <string name="khata_baki_empty_title">No baki captures yet</string>
+    <string name="khata_baki_empty_subtitle">Credit photos uploaded via Cloudinary from your capture app will appear here.</string>
+    <string name="khata_baki_filtered_empty_title">No matching baki captures</string>
+    <string name="khata_baki_fetch_now">Fetch Captures</string>
+    <string name="khata_baki_retry">Retry</string>
+    <string name="khata_baki_zoom_desc">View full credit capture photo for %1$s</string>
+    <string name="khata_baki_pending_summary">Pending Baki</string>
+    <string name="khata_baki_settled_summary">Settled Baki</string>
 </resources>

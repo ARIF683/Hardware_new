@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.data.model.BakiCapture
 import com.example.data.model.ColorTintLog
 import com.example.data.model.DailyCashflowRecord
 import com.example.data.model.Item
@@ -27,9 +28,10 @@ import com.example.data.model.TransactionRecord
         DailyCashflowRecord::class,
         ColorTintLog::class,
         GstBillRecord::class,
-        AuditLogEntity::class
+        AuditLogEntity::class,
+        BakiCapture::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -42,6 +44,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun colorTintDao(): ColorTintDao
     abstract fun gstBillDao(): GstBillDao
     abstract fun auditLogDao(): AuditLogDao
+    abstract fun bakiCaptureDao(): BakiCaptureDao
 
     companion object {
         @Volatile
@@ -257,6 +260,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS baki_captures (
+                        id INTEGER PRIMARY KEY NOT NULL,
+                        local_entry_id INTEGER,
+                        image_url TEXT NOT NULL,
+                        cloudinary_public_id TEXT,
+                        customer_name TEXT NOT NULL,
+                        amount_rupees INTEGER NOT NULL,
+                        note TEXT NOT NULL,
+                        is_settled INTEGER NOT NULL,
+                        created_at TEXT NOT NULL,
+                        settled_at TEXT
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -272,7 +296,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
                     )
                     .fallbackToDestructiveMigration()
                     .build()
