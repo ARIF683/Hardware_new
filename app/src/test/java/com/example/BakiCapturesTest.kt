@@ -198,6 +198,58 @@ class BakiCapturesTest {
     }
 
     @Test
+    fun `deleteBakiCapture sends DELETE to baki_captures and falls back to anon key on 403`() = runTest {
+        val seenMethods = mutableListOf<String>()
+        val seenUrls = mutableListOf<String>()
+        val seenAuths = mutableListOf<String>()
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            seenMethods.add(req.method)
+            seenUrls.add(req.url.toString())
+            seenAuths.add(req.header("Authorization").orEmpty())
+            if (req.header("Authorization") == "Bearer user-jwt") {
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(403)
+                    .message("Forbidden")
+                    .body("""{"message":"forbidden"}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            } else {
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(204)
+                    .message("No Content")
+                    .body("".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+        }
+
+        val client = SupabaseClient(
+            baseUrl = "https://example.supabase.co",
+            apiKey = "anon-key-123",
+            okHttpClient = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        ).apply {
+            configureAuth(accessTokenProvider = { "user-jwt" })
+            configureTeamProvider { "team_abc" }
+        }
+
+        client.deleteBakiCapture(id = 101L)
+
+        assertEquals(listOf("DELETE", "DELETE"), seenMethods)
+        assertEquals(
+            listOf(
+                "https://example.supabase.co/rest/v1/baki_captures?id=eq.101",
+                "https://example.supabase.co/rest/v1/baki_captures?id=eq.101"
+            ),
+            seenUrls
+        )
+        assertEquals(listOf("Bearer user-jwt", "Bearer anon-key-123"), seenAuths)
+    }
+
+    @Test
     fun `appDatabase migration 9 to 10 creates baki_captures table cleanly`() {
         val dbName = "baki_migration_${System.nanoTime()}.db"
         val dbFile = context.getDatabasePath(dbName)
@@ -313,5 +365,14 @@ class BakiCapturesTest {
         composeRule.onNodeWithTag("khata_full_raw_bill_dialog").assertIsDisplayed()
         composeRule.onNodeWithTag("khata_full_raw_bill_close").performClick()
         composeRule.waitForIdle()
+
+        // Verify delete button opens confirmation dialog and can be cancelled safely
+        composeRule.onNodeWithTag("baki_capture_delete_501").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("khata_baki_delete_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("khata_baki_delete_confirm").assertIsDisplayed()
+        composeRule.onNodeWithTag("khata_baki_delete_cancel").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("khata_baki_delete_dialog").fetchSemanticsNodes().size)
     }
 }

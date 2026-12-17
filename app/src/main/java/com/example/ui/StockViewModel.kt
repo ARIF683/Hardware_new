@@ -445,6 +445,9 @@ class StockViewModel(application: Application) : AndroidViewModel(application) {
     val bakiCapturesSyncing: StateFlow<Boolean> = repository.bakiCapturesSyncing
     val bakiCapturesError: StateFlow<String?> = repository.bakiCapturesError
 
+    private val _deletingBakiCaptureId = MutableStateFlow<Long?>(null)
+    val deletingBakiCaptureId: StateFlow<Long?> = _deletingBakiCaptureId.asStateFlow()
+
     val allDailyCashflow: StateFlow<List<DailyCashflowRecord>> = repository.allDailyCashflow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -1515,6 +1518,25 @@ class StockViewModel(application: Application) : AndroidViewModel(application) {
                 showToast(if (targetSettled) "Marked settled ✓" else "Marked pending")
             } else {
                 showToast("Could not update status: ${res.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    fun deleteBakiCapture(capture: BakiCapture) {
+        if (_deletingBakiCaptureId.value == capture.id) return
+        viewModelScope.launch {
+            _deletingBakiCaptureId.value = capture.id
+            try {
+                val res = repository.deleteBakiCapture(capture)
+                if (res.isSuccess) {
+                    showToast("Deleted baki capture from database ✓")
+                } else {
+                    showToast("Could not delete capture: ${res.exceptionOrNull()?.message ?: "Unknown error"}")
+                }
+            } finally {
+                if (_deletingBakiCaptureId.value == capture.id) {
+                    _deletingBakiCaptureId.value = null
+                }
             }
         }
     }

@@ -134,6 +134,7 @@ fun LedgerScreen(viewModel: StockViewModel) {
     val bakiCaptures by viewModel.allBakiCaptures.collectAsState()
     val bakiSyncing by viewModel.bakiCapturesSyncing.collectAsState()
     val bakiError by viewModel.bakiCapturesError.collectAsState()
+    val deletingBakiCaptureId by viewModel.deletingBakiCaptureId.collectAsState()
     val isAdmin by viewModel.isAdmin.collectAsState()
 
     var selectedTab by remember { mutableStateOf(0) } // 0 = Customers, 1 = Contractors, 2 = Suppliers, 3 = Baki Captures
@@ -142,6 +143,7 @@ fun LedgerScreen(viewModel: StockViewModel) {
     var showSortMenu by remember { mutableStateOf(false) }
     var bakiStatusFilter by remember { mutableStateOf(BakiCaptureStatusFilter.ALL) }
     var inspectingBakiCapture by remember { mutableStateOf<BakiCapture?>(null) }
+    var bakiCaptureToDelete by remember { mutableStateOf<BakiCapture?>(null) }
 
     LaunchedEffect(selectedTab) {
         if (selectedTab == 3) {
@@ -634,11 +636,13 @@ fun LedgerScreen(viewModel: StockViewModel) {
                     items(filteredBakiCaptures, key = { "baki_${it.id}" }) { capture ->
                         BakiCaptureCard(
                             capture = capture,
+                            isDeleting = deletingBakiCaptureId == capture.id,
                             onInspectPhoto = { inspectingBakiCapture = capture },
                             onToggleSettled = {
                                 haptics.confirm()
                                 viewModel.toggleBakiCaptureSettled(capture)
-                            }
+                            },
+                            onDelete = { bakiCaptureToDelete = capture }
                         )
                     }
                 }
@@ -787,6 +791,44 @@ fun LedgerScreen(viewModel: StockViewModel) {
             title = capture.customerName.ifBlank { "Customer" },
             subtitle = subtitle,
             onDismiss = { inspectingBakiCapture = null }
+        )
+    }
+
+    bakiCaptureToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { bakiCaptureToDelete = null },
+            modifier = Modifier.testTag("khata_baki_delete_dialog"),
+            title = { Text(stringResource(R.string.khata_baki_delete_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.khata_baki_delete_message,
+                        target.customerName.ifBlank { "Customer" },
+                        target.amountRupees
+                    )
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.reject()
+                        viewModel.deleteBakiCapture(target)
+                        bakiCaptureToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("khata_baki_delete_confirm")
+                ) {
+                    Text(stringResource(R.string.khata_baki_delete_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { bakiCaptureToDelete = null },
+                    modifier = Modifier.testTag("khata_baki_delete_cancel")
+                ) {
+                    Text(stringResource(R.string.khata_baki_delete_cancel))
+                }
+            }
         )
     }
 

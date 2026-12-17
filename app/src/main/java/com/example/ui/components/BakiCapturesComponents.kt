@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PendingActions
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
@@ -31,9 +32,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -274,6 +277,8 @@ fun BakiCaptureCard(
     capture: BakiCapture,
     onInspectPhoto: () -> Unit,
     onToggleSettled: () -> Unit,
+    onDelete: () -> Unit,
+    isDeleting: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalExtendedColors.current
@@ -474,8 +479,8 @@ fun BakiCaptureCard(
             ) {
                 OutlinedButton(
                     onClick = onInspectPhoto,
-                    enabled = imageModel != null,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    enabled = imageModel != null && !isDeleting,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -483,12 +488,13 @@ fun BakiCaptureCard(
                 ) {
                     Icon(Icons.Default.ZoomIn, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("View Photo", fontSize = 12.sp, maxLines = 1)
+                    Text("View Photo", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
                 OutlinedButton(
                     onClick = onToggleSettled,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    enabled = !isDeleting,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     border = BorderStroke(
                         1.dp,
                         if (capture.isSettled) MaterialTheme.colorScheme.outline else ext.positive.copy(alpha = 0.6f)
@@ -513,8 +519,42 @@ fun BakiCaptureCard(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (capture.isSettled) MaterialTheme.colorScheme.onSurface else ext.positive,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ext.danger.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, ext.danger.copy(alpha = 0.45f)),
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    IconButton(
+                        onClick = onDelete,
+                        enabled = !isDeleting,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("baki_capture_delete_${capture.id}")
+                    ) {
+                        if (isDeleting) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = ext.danger,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = stringResource(
+                                    R.string.khata_baki_delete_desc,
+                                    capture.customerName.ifBlank { "Customer" }
+                                ),
+                                tint = ext.danger,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

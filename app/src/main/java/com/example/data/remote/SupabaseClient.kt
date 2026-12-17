@@ -1393,6 +1393,28 @@ class SupabaseClient(
         }
     }
 
+    suspend fun deleteBakiCapture(id: Long): Unit = withContext(Dispatchers.IO) {
+        if (!isConfigured()) {
+            throw IllegalStateException("Supabase credentials missing. Configure SUPABASE_URL and SUPABASE_KEY in Secrets.")
+        }
+        val endpoint = "$baseUrl/rest/v1/baki_captures?id=eq.$id"
+
+        fun buildDeleteRequest(token: String): Request = Request.Builder()
+            .url(endpoint)
+            .addHeader("apikey", apiKey)
+            .addHeader("Authorization", "Bearer $token")
+            .addHeader("Prefer", "return=minimal")
+            .delete()
+            .build()
+
+        executeBakiCapturesRequest(::buildDeleteRequest).use { resp ->
+            if (!resp.isSuccessful) {
+                val err = resp.body?.string()?.take(200) ?: "HTTP ${resp.code}"
+                throw java.io.IOException("Failed to delete baki capture (HTTP ${resp.code}): $err")
+            }
+        }
+    }
+
     fun parseBakiCaptureFromDb(obj: JSONObject): BakiCapture {
         fun optSafe(key: String, fallback: String = ""): String {
             if (obj.isNull(key) || !obj.has(key)) return fallback

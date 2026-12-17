@@ -2239,6 +2239,21 @@ class StockRepository(
         }
     }
 
+    suspend fun deleteBakiCapture(capture: BakiCapture): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            supabaseClient.deleteBakiCapture(capture.id)
+            database.bakiCaptureDao().deleteById(capture.id)
+            recordAudit(
+                "DELETE_BAKI_CAPTURE",
+                "Deleted baki capture #${capture.id} (${capture.customerName} ₹${capture.amountRupees})"
+            )
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(tag, "Failed deleting baki capture #${capture.id}", e)
+            Result.failure(e)
+        }
+    }
+
     fun getEntriesForAccount(accountId: String): Flow<List<com.example.data.model.LedgerEntry>> {
         return database.ledgerDao().getEntriesForAccount(accountId)
     }
