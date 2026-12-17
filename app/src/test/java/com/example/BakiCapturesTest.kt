@@ -198,31 +198,34 @@ class BakiCapturesTest {
     }
 
     @Test
-    fun `deleteBakiCapture sends DELETE to baki_captures and falls back to anon key on 403`() = runTest {
+    fun `deleteBakiCapture uses return representation and falls back to anon key when user jwt deletes 0 rows`() = runTest {
         val seenMethods = mutableListOf<String>()
         val seenUrls = mutableListOf<String>()
         val seenAuths = mutableListOf<String>()
+        val seenPrefers = mutableListOf<String>()
 
         val interceptor = Interceptor { chain ->
             val req = chain.request()
             seenMethods.add(req.method)
             seenUrls.add(req.url.toString())
             seenAuths.add(req.header("Authorization").orEmpty())
+            seenPrefers.add(req.header("Prefer").orEmpty())
             if (req.header("Authorization") == "Bearer user-jwt") {
+                // Simulates PostgREST silently deleting 0 rows when RLS only allows `anon`
                 Response.Builder()
                     .request(req)
                     .protocol(Protocol.HTTP_1_1)
-                    .code(403)
-                    .message("Forbidden")
-                    .body("""{"message":"forbidden"}""".toResponseBody("application/json".toMediaType()))
+                    .code(200)
+                    .message("OK")
+                    .body("[]".toResponseBody("application/json".toMediaType()))
                     .build()
             } else {
                 Response.Builder()
                     .request(req)
                     .protocol(Protocol.HTTP_1_1)
-                    .code(204)
-                    .message("No Content")
-                    .body("".toResponseBody("application/json".toMediaType()))
+                    .code(200)
+                    .message("OK")
+                    .body("""[{"id":101}]""".toResponseBody("application/json".toMediaType()))
                     .build()
             }
         }
@@ -239,6 +242,7 @@ class BakiCapturesTest {
         client.deleteBakiCapture(id = 101L)
 
         assertEquals(listOf("DELETE", "DELETE"), seenMethods)
+        assertEquals(listOf("return=representation", "return=representation"), seenPrefers)
         assertEquals(
             listOf(
                 "https://example.supabase.co/rest/v1/baki_captures?id=eq.101",
@@ -247,6 +251,48 @@ class BakiCapturesTest {
             seenUrls
         )
         assertEquals(listOf("Bearer user-jwt", "Bearer anon-key-123"), seenAuths)
+    }
+
+    @Test
+    fun `deleteBakiCapture throws when RLS silently blocks delete and row still exists in DB`() = runTest {
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            if (req.method == "DELETE") {
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("[]".toResponseBody("application/json".toMediaType()))
+                    .build()
+            } else {
+                // Verification GET confirms the row is still in Supabase
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("""[{"id":101}]""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+        }
+
+        val client = SupabaseClient(
+            baseUrl = "https://example.supabase.co",
+            apiKey = "anon-key-123",
+            okHttpClient = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        ).apply {
+            configureAuth(accessTokenProvider = { "user-jwt" })
+        }
+
+        var caught: Throwable? = null
+        try {
+            client.deleteBakiCapture(id = 101L)
+        } catch (e: Throwable) {
+            caught = e
+        }
+        assertTrue("Expected IOException when RLS blocks delete", caught is java.io.IOException)
+        assertTrue(caught?.message.orEmpty().contains("RLS", ignoreCase = true))
     }
 
     @Test

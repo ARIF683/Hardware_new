@@ -1311,18 +1311,63 @@ class SupabaseClient(
     }
 
     // ==================== BAKI CAPTURES (CLOUDINARY) SYNC ====================
-    private fun executeBakiCapturesRequest(
-        buildWithToken: (bearerToken: String) -> Request
-    ): Response {
+    private fun bakiCaptureCandidateTokens(): List<Pair<String, Boolean>> {
+        val tokens = mutableListOf<Pair<String, Boolean>>()
         val userToken = accessTokenProvider?.invoke()?.trim().orEmpty()
         if (userToken.isNotBlank()) {
-            val firstResp = executeSupabaseCall(buildWithToken(userToken))
-            if (firstResp.code != 401 && firstResp.code != 403) {
-                return firstResp
-            }
-            firstResp.close()
+            tokens.add(userToken to true)
         }
-        return okHttpClient.newCall(buildWithToken(apiKey)).execute()
+        if (apiKey.isNotBlank() && apiKey != userToken) {
+            tokens.add(apiKey to false)
+        }
+        return tokens
+    }
+
+    private fun executeBakiTokenRequest(request: Request, isUserJwt: Boolean): Response {
+        return if (isUserJwt) {
+            executeSupabaseCall(request)
+        } else {
+            okHttpClient.newCall(request).execute()
+        }
+    }
+
+    private fun countJsonRows(body: String): Int? {
+        val trimmed = body.trim()
+        if (trimmed.isEmpty()) return null
+        return try {
+            when {
+                trimmed.startsWith("[") -> JSONArray(trimmed).length()
+                trimmed.startsWith("{") -> 1
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun bakiCaptureExistsRemotely(id: Long): Boolean {
+        val endpoint = "$baseUrl/rest/v1/baki_captures?select=id&id=eq.$id&limit=1"
+        for ((token, isUserJwt) in bakiCaptureCandidateTokens()) {
+            val req = Request.Builder()
+                .url(endpoint)
+                .get()
+                .addHeader("apikey", apiKey)
+                .addHeader("Authorization", "Bearer $token")
+                .addHeader("Accept", "application/json")
+                .build()
+            try {
+                executeBakiTokenRequest(req, isUserJwt).use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        val count = countJsonRows(body) ?: 0
+                        if (count > 0) return true
+                    }
+                }
+            } catch (_: Exception) {
+                // Continue checking with fallback token
+            }
+        }
+        return false
     }
 
     suspend fun fetchBakiCaptures(limit: Int = 200): List<BakiCapture> = withContext(Dispatchers.IO) {
@@ -1334,28 +1379,46 @@ class SupabaseClient(
                 "?select=id,local_entry_id,image_url,cloudinary_public_id,customer_name,amount_rupees,note,is_settled,created_at,settled_at" +
                 "&order=created_at.desc&limit=$limit"
 
-        fun buildGetRequest(token: String): Request = Request.Builder()
-            .url(endpoint)
-            .get()
-            .addHeader("apikey", apiKey)
-            .addHeader("Authorization", "Bearer $token")
-            .addHeader("Accept", "application/json")
-            .build()
+        var lastError: String? = null
+        var sawSuccessfulEmpty = false
 
-        executeBakiCapturesRequest(::buildGetRequest).use { resp ->
-            if (!resp.isSuccessful) {
-                val err = resp.body?.string()?.take(200) ?: "HTTP ${resp.code}"
-                throw java.io.IOException("Failed to fetch baki captures (HTTP ${resp.code}): $err")
+        for ((token, isUserJwt) in bakiCaptureCandidateTokens()) {
+            val req = Request.Builder()
+                .url(endpoint)
+                .get()
+                .addHeader("apikey", apiKey)
+                .addHeader("Authorization", "Bearer $token")
+                .addHeader("Accept", "application/json")
+                .build()
+
+            executeBakiTokenRequest(req, isUserJwt).use { resp ->
+                if (!resp.isSuccessful) {
+                    val err = resp.body?.string()?.take(200) ?: "HTTP ${resp.code}"
+                    lastError = "Failed to fetch baki captures (HTTP ${resp.code}): $err"
+                    return@use
+                }
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) {
+                    sawSuccessfulEmpty = true
+                    return@use
+                }
+                val arr = JSONArray(body)
+                if (arr.length() == 0) {
+                    sawSuccessfulEmpty = true
+                    return@use
+                }
+                val captures = ArrayList<BakiCapture>(arr.length())
+                for (i in 0 until arr.length()) {
+                    captures.add(parseBakiCaptureFromDb(arr.getJSONObject(i)))
+                }
+                return@withContext captures
             }
-            val body = resp.body?.string().orEmpty()
-            if (body.isBlank()) return@withContext emptyList()
-            val arr = JSONArray(body)
-            val captures = ArrayList<BakiCapture>(arr.length())
-            for (i in 0 until arr.length()) {
-                captures.add(parseBakiCaptureFromDb(arr.getJSONObject(i)))
-            }
-            captures
         }
+
+        if (sawSuccessfulEmpty) {
+            return@withContext emptyList()
+        }
+        throw java.io.IOException(lastError ?: "Failed to fetch baki captures")
     }
 
     suspend fun updateBakiCaptureSettled(
@@ -1376,21 +1439,45 @@ class SupabaseClient(
             }
         }
 
-        fun buildPatchRequest(token: String): Request = Request.Builder()
-            .url(endpoint)
-            .addHeader("apikey", apiKey)
-            .addHeader("Authorization", "Bearer $token")
-            .addHeader("Content-Type", "application/json")
-            .addHeader("Prefer", "return=minimal")
-            .patch(payload.toString().toRequestBody(jsonMediaType))
-            .build()
+        var lastError: String? = null
+        var sawZeroRows = false
 
-        executeBakiCapturesRequest(::buildPatchRequest).use { resp ->
-            if (!resp.isSuccessful) {
-                val err = resp.body?.string()?.take(200) ?: "HTTP ${resp.code}"
-                throw java.io.IOException("Failed to update baki capture (HTTP ${resp.code}): $err")
+        for ((token, isUserJwt) in bakiCaptureCandidateTokens()) {
+            val req = Request.Builder()
+                .url(endpoint)
+                .addHeader("apikey", apiKey)
+                .addHeader("Authorization", "Bearer $token")
+                .addHeader("Accept", "application/json")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Prefer", "return=representation")
+                .patch(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+
+            executeBakiTokenRequest(req, isUserJwt).use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    lastError = "Failed to update baki capture (HTTP ${resp.code}): ${body.take(200)}"
+                    return@use
+                }
+                val updatedCount = countJsonRows(body)
+                if (updatedCount != null && updatedCount > 0) {
+                    return@withContext
+                }
+                if (updatedCount == 0) {
+                    sawZeroRows = true
+                    return@use
+                }
+                // 204 / empty body without representation: treat as success only if no representation was returned
+                if (resp.code == 204) {
+                    return@withContext
+                }
             }
         }
+
+        if (sawZeroRows) {
+            throw java.io.IOException("Database blocked update on baki_captures (0 rows updated). Add an UPDATE RLS policy in Supabase.")
+        }
+        throw java.io.IOException(lastError ?: "Failed to update baki capture")
     }
 
     suspend fun deleteBakiCapture(id: Long): Unit = withContext(Dispatchers.IO) {
@@ -1399,20 +1486,43 @@ class SupabaseClient(
         }
         val endpoint = "$baseUrl/rest/v1/baki_captures?id=eq.$id"
 
-        fun buildDeleteRequest(token: String): Request = Request.Builder()
-            .url(endpoint)
-            .addHeader("apikey", apiKey)
-            .addHeader("Authorization", "Bearer $token")
-            .addHeader("Prefer", "return=minimal")
-            .delete()
-            .build()
+        var lastError: String? = null
+        var sawZeroRows = false
 
-        executeBakiCapturesRequest(::buildDeleteRequest).use { resp ->
-            if (!resp.isSuccessful) {
-                val err = resp.body?.string()?.take(200) ?: "HTTP ${resp.code}"
-                throw java.io.IOException("Failed to delete baki capture (HTTP ${resp.code}): $err")
+        for ((token, isUserJwt) in bakiCaptureCandidateTokens()) {
+            val req = Request.Builder()
+                .url(endpoint)
+                .addHeader("apikey", apiKey)
+                .addHeader("Authorization", "Bearer $token")
+                .addHeader("Accept", "application/json")
+                .addHeader("Prefer", "return=representation")
+                .delete()
+                .build()
+
+            executeBakiTokenRequest(req, isUserJwt).use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    lastError = "Failed to delete baki capture (HTTP ${resp.code}): ${body.take(200)}"
+                    return@use
+                }
+                val deletedCount = countJsonRows(body)
+                if (deletedCount != null && deletedCount > 0) {
+                    return@withContext
+                }
+                // 0 rows returned (or 204 with no body): check whether RLS silently filtered it out
+                sawZeroRows = true
             }
         }
+
+        if (sawZeroRows) {
+            if (!bakiCaptureExistsRemotely(id)) {
+                return@withContext
+            }
+            throw java.io.IOException(
+                "Supabase blocked delete (0 rows removed). Enable a DELETE RLS policy on 'baki_captures' in Supabase SQL Editor."
+            )
+        }
+        throw java.io.IOException(lastError ?: "Failed to delete baki capture")
     }
 
     fun parseBakiCaptureFromDb(obj: JSONObject): BakiCapture {

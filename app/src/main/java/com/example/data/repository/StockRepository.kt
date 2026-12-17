@@ -2228,6 +2228,7 @@ class StockRepository(
             val settledAt = if (settled) nowIso() else null
             supabaseClient.updateBakiCaptureSettled(capture.id, settled, settledAt)
             database.bakiCaptureDao().insert(capture.copy(isSettled = settled, settledAt = settledAt))
+            _bakiCapturesError.value = null
             recordAudit(
                 if (settled) "SETTLE_BAKI_CAPTURE" else "REOPEN_BAKI_CAPTURE",
                 "${if (settled) "Marked settled" else "Marked pending"} baki capture #${capture.id} (${capture.customerName} ₹${capture.amountRupees})"
@@ -2235,6 +2236,7 @@ class StockRepository(
             Result.success(Unit)
         } catch (e: Exception) {
             Log.e(tag, "Failed updating baki capture settled status", e)
+            _bakiCapturesError.value = e.message ?: "Failed updating credit capture"
             Result.failure(e)
         }
     }
@@ -2243,6 +2245,7 @@ class StockRepository(
         try {
             supabaseClient.deleteBakiCapture(capture.id)
             database.bakiCaptureDao().deleteById(capture.id)
+            _bakiCapturesError.value = null
             recordAudit(
                 "DELETE_BAKI_CAPTURE",
                 "Deleted baki capture #${capture.id} (${capture.customerName} ₹${capture.amountRupees})"
@@ -2250,6 +2253,7 @@ class StockRepository(
             Result.success(Unit)
         } catch (e: Exception) {
             Log.e(tag, "Failed deleting baki capture #${capture.id}", e)
+            _bakiCapturesError.value = e.message ?: "Failed deleting credit capture"
             Result.failure(e)
         }
     }
